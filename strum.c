@@ -19,6 +19,11 @@
  *
  * Naming: tspec_ and Tspec name things defined by the .tspec format itself,
  * strum_ and Strum name this runner's own policy.
+ *
+ * NOTE: LOGCIE_TRACE marks a step of a run, not every call. A function gets
+ * one if it touches the outside world (a file, a process, the filesystem) or
+ * advances the parse position; pure functions do not, because they are called
+ * per line or per byte and would bury the log instead of describing it.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -82,12 +87,20 @@
 #define STRUM_MAX_DISPLAY_BYTES 512
 
 #define STRUM_SIDE_EFFECTS_DIRNAME ".side_effects"
+#define STRUM_DEFAULT_TARGET       "tests"
 
 // NOTE: put this in every switch or table that must cover an enum. Adding an
 // enum value bumps its _Count, which breaks the assert at every site that has
 // to be updated, instead of leaving them to be found by hand.
 #define STRUM_ASSERT_ALL_CASES(count, expected) \
   _Static_assert((count) == (expected), #count " changed: every case here needs updating, then bump the expected count")
+
+// NOTE: a diagnostic that explains a failure has to appear whenever that
+// failure does, so these log at WARN and survive -q. WARN is the wrong word to
+// print in front of them, though, so they carry a display label in the module
+// (see strum_log_formatter) and come out as "NOTE:" and "INFO:" instead.
+#define STRUM_NOTE(...)   LOGCIE_WARN_MOD(LOGCIE_MODULE ":NOTE", __VA_ARGS__)
+#define STRUM_DETAIL(...) LOGCIE_WARN_MOD(LOGCIE_MODULE ":INFO", __VA_ARGS__)
 
 // NOTE: exit codes are split so CI (and strum's own .tspec tests) can tell
 // "your tests failed" apart from "your test files are broken".
@@ -301,8 +314,6 @@ static uint8_t strum_bytes_contain(const uint8_t *haystack, size_t haystack_size
 }
 
 static uint8_t strum_join_path(const char *base_dir, const char *rel_path, char *out, size_t out_cap) {
-  LOGCIE_TRACE("strum_join_path(\"%s\", \"%s\", %p, %zu)", base_dir, rel_path, (void *)out, out_cap);
-
   assert(base_dir);
   assert(rel_path);
   assert(out);
@@ -322,8 +333,6 @@ static uint8_t strum_join_path(const char *base_dir, const char *rel_path, char 
 // NOTE: deliberately not dirname(3): dirname may modify its argument and its
 // buffer ownership differs between implementations. This is a pure function.
 static uint8_t strum_dir_of(const char *path, char *out, size_t out_cap) {
-  LOGCIE_TRACE("strum_dir_of(\"%s\", %p, %zu)", path, (void *)out, out_cap);
-
   assert(path);
   assert(out);
   assert(out_cap > 1);
@@ -520,8 +529,6 @@ static uint8_t tspec_parse_size_field(const char *s, size_t *out) {
 }
 
 static uint8_t tspec_scan_sized_inline(const char *line, char *out, size_t out_cap, size_t *size_out, const char **rest_out) {
-  LOGCIE_TRACE("tspec_scan_sized_inline(\"%s\", %p, %zu, %p, %p)", line, (void *)out, out_cap, (void *)size_out, (void *)rest_out);
-
   assert(line);
   assert(out);
   assert(out_cap > 0);
@@ -600,6 +607,8 @@ static void tspec_reader_close(TspecReader *reader) {
 }
 
 static const char *tspec_reader_next_line(TspecReader *reader) {
+  LOGCIE_TRACE("tspec_reader_next_line(%p)", (void *)reader);
+
   assert(reader);
   assert(reader->file);
 
@@ -646,7 +655,7 @@ static uint8_t tspec_reader_read_payload(TspecReader *reader, size_t size, uint8
 
   if (size + 1 > out_cap) {
     LOGCIE_ERROR("%s:%u: Payload of %zu bytes exceeds capacity of %zu", reader->path, reader->line_number, size, out_cap - 1);
-    LOGCIE_WARN("NOTE: raise TSPEC_MAX_BLOB_SIZE if a test legitimately needs a payload this large.");
+    STRUM_NOTE("raise TSPEC_MAX_BLOB_SIZE if a test legitimately needs a payload this large.");
     return 0;
   }
 
@@ -667,11 +676,11 @@ static uint8_t tspec_reader_read_payload(TspecReader *reader, size_t size, uint8
     LOGCIE_ERROR("%s:%u: Payload of %zu bytes is not terminated by a newline", reader->path, reader->line_number, size);
 
     if (c == EOF) {
-      LOGCIE_WARN("NOTE: the file ends before the payload's terminating newline.");
+      STRUM_NOTE("the file ends before the payload's terminating newline.");
     } else if (c == ':' && size > 0) {
-      LOGCIE_WARN("NOTE: the next byte begins a directive, so the declared size is one too many and swallowed the terminating newline. Try %zu.", size - 1);
+      STRUM_NOTE("the next byte begins a directive, so the declared size is one too many and swallowed the terminating newline. Try %zu.", size - 1);
     } else {
-      LOGCIE_WARN("NOTE: the declared size is probably too small. If the content ends with a newline, count it and leave a blank line after the payload.");
+      STRUM_NOTE("the declared size is probably too small. If the content ends with a newline, count it and leave a blank line after the payload.");
     }
 
     return 0;
@@ -686,6 +695,8 @@ static uint8_t tspec_reader_read_payload(TspecReader *reader, size_t size, uint8
 }
 
 static uint8_t tspec_reader_read_blob_field(TspecReader *reader, const char *rest, TspecBlob *out) {
+  LOGCIE_TRACE("tspec_reader_read_blob_field(%p, \"%s\", %p)", (void *)reader, rest, (void *)out);
+
   assert(reader);
   assert(rest);
   assert(out);
@@ -849,6 +860,8 @@ static uint8_t tspec_parse_file_assertion(TspecReader *reader, TspecCommand *cmd
 }
 
 static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd, TspecDirectiveId id, const char *rest) {
+  LOGCIE_TRACE("tspec_parse_command_field(%p, %p, %d, \"%s\")", (void *)reader, (void *)cmd, id, rest);
+
   STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 14);
 
   assert(reader);
@@ -924,6 +937,8 @@ static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd,
 // ============================================================================
 
 static void strum_set_nonblocking(int32_t fd) {
+  LOGCIE_TRACE("strum_set_nonblocking(%d)", fd);
+
   assert(fd >= 0);
 
   int32_t flags = fcntl(fd, F_GETFL);
@@ -961,6 +976,9 @@ static void strum_exec_result_reset(TspecExecResult *result) {
 
 // NOTE: reading continues past the point the buffer fills, discarding the
 // excess, so the child never blocks on a full pipe while `total` keeps count.
+//
+// NOTE: no trace here despite the I/O -- this runs on every poll tick of every
+// command, so tracing it would bury the run rather than describe it.
 static void strum_capture_drain(int32_t fd, TspecCapture *capture, const char *name) {
   assert(fd >= 0);
   assert(capture);
@@ -1277,18 +1295,73 @@ static uint8_t strum_ends_with_newline(const uint8_t *data, size_t size) {
   return size > 0 && data[size - 1] == '\n';
 }
 
+// NOTE: bytes >= 0x80 pass through unescaped so UTF-8 text stays readable;
+// only C0 controls, DEL, the quote and the backslash are escaped. A blob is
+// binary-safe, so this is presentation only and never affects a comparison.
+static size_t strum_escape_bytes(const uint8_t *data, size_t size, char *out, size_t out_cap) {
+  assert(data);
+  assert(out);
+  assert(out_cap > 0);
+
+  static const char hex[] = "0123456789abcdef";
+
+  size_t written = 0;
+
+  for (size_t i = 0; i < size; i++) {
+    char    escape[4];
+    size_t  len  = 0;
+    uint8_t byte = data[i];
+
+    switch (byte) {
+      case '\n': escape[0] = '\\'; escape[1] = 'n';  len = 2; break;
+      case '\r': escape[0] = '\\'; escape[1] = 'r';  len = 2; break;
+      case '\t': escape[0] = '\\'; escape[1] = 't';  len = 2; break;
+      case '\\': escape[0] = '\\'; escape[1] = '\\'; len = 2; break;
+      case '\'': escape[0] = '\\'; escape[1] = '\''; len = 2; break;
+
+      default: {
+        if (byte < 0x20 || byte == 0x7f) {
+          escape[0] = '\\';
+          escape[1] = 'x';
+          escape[2] = hex[byte >> 4];
+          escape[3] = hex[byte & 0x0f];
+          len       = 4;
+          break;
+        }
+
+        escape[0] = (char)byte;
+        len       = 1;
+        break;
+      }
+    }
+
+    if (written + len + 1 > out_cap) {
+      break;
+    }
+
+    memcpy(out + written, escape, len);
+    written += len;
+  }
+
+  out[written] = '\0';
+  return written;
+}
+
 static void strum_log_bytes(const char *label, const uint8_t *data, size_t size, size_t total) {
   assert(label);
   assert(data);
 
-  int32_t shown = (int32_t)(size < STRUM_MAX_DISPLAY_BYTES ? size : STRUM_MAX_DISPLAY_BYTES);
+  char   escaped[STRUM_MAX_DISPLAY_BYTES * 4 + 1];
+  size_t shown = size < STRUM_MAX_DISPLAY_BYTES ? size : STRUM_MAX_DISPLAY_BYTES;
 
-  if ((size_t)shown < total) {
-    LOGCIE_INFO("  %s (%zu bytes, first %d shown): '%.*s'", label, total, shown, shown, (const char *)data);
+  strum_escape_bytes(data, shown, escaped, sizeof(escaped));
+
+  if (shown < total) {
+    STRUM_DETAIL("  %s (%zu bytes, first %zu shown): '%s'", label, total, shown, escaped);
     return;
   }
 
-  LOGCIE_INFO("  %s (%zu bytes): '%.*s'", label, total, shown, (const char *)data);
+  STRUM_DETAIL("  %s (%zu bytes): '%s'", label, total, escaped);
 }
 
 static void strum_hint_blob_mismatch(const uint8_t *expected, size_t expected_size, const uint8_t *actual, size_t actual_size, uint8_t actual_complete) {
@@ -1300,28 +1373,28 @@ static void strum_hint_blob_mismatch(const uint8_t *expected, size_t expected_si
   }
 
   if (actual_size == expected_size + 1 && strum_ends_with_newline(actual, actual_size) && memcmp(actual, expected, expected_size) == 0) {
-    LOGCIE_WARN("NOTE: the bytes match except for a trailing newline the command produced. The declared size has to include it: use %zu and leave a blank line after the payload.", actual_size);
+    STRUM_NOTE("the bytes match except for a trailing newline the command produced. The declared size has to include it: use %zu and leave a blank line after the payload.", actual_size);
     return;
   }
 
   if (expected_size == actual_size + 1 && strum_ends_with_newline(expected, expected_size) && memcmp(expected, actual, actual_size) == 0) {
-    LOGCIE_WARN("NOTE: the expected value carries a trailing newline the command did not produce. Use %zu.", actual_size);
+    STRUM_NOTE("the expected value carries a trailing newline the command did not produce. Use %zu.", actual_size);
     return;
   }
 
   if (memchr(actual, '\r', actual_size) != NULL && memchr(expected, '\r', expected_size) == NULL) {
-    LOGCIE_WARN("NOTE: the output contains carriage returns, so the command is probably emitting CRLF line endings.");
+    STRUM_NOTE("the output contains carriage returns, so the command is probably emitting CRLF line endings.");
   }
 }
 
 static void strum_hint_return_code(int32_t actual) {
   if (actual == 127) {
-    LOGCIE_WARN("NOTE: 127 is what strum's own child exits with when the executable is not on PATH, or when the test's directory could not be entered.");
+    STRUM_NOTE("127 is what strum's own child exits with when the executable is not on PATH, or when the test's directory could not be entered.");
     return;
   }
 
   if (actual < 0) {
-    LOGCIE_WARN("NOTE: a negative code means the process was killed by signal %d.", -actual);
+    STRUM_NOTE("a negative code means the process was killed by signal %d.", -actual);
   }
 }
 
@@ -1335,25 +1408,25 @@ static void strum_hint_file_path(const char *path, const char *base_dir, uint8_t
   assert(path);
   assert(base_dir);
 
-  LOGCIE_WARN("NOTE: paths are resolved against '%s', the .tspec file's own directory.", base_dir);
+  STRUM_NOTE("paths are resolved against '%s', the .tspec file's own directory.", base_dir);
 
   if (strum_path_is_side_effect(path)) {
     return;
   }
 
   if (expected_to_exist) {
-    LOGCIE_WARN("NOTE: anything a command generates should be written into %s/, which is wiped and recreated before every run.", STRUM_SIDE_EFFECTS_DIRNAME);
+    STRUM_NOTE("anything a command generates should be written into %s/, which is wiped and recreated before every run.", STRUM_SIDE_EFFECTS_DIRNAME);
     return;
   }
 
-  LOGCIE_WARN("NOTE: '%s' sits outside %s/ and so is never wiped, which means this may be a leftover from an earlier run rather than something this command created.", path, STRUM_SIDE_EFFECTS_DIRNAME);
+  STRUM_NOTE("'%s' sits outside %s/ and so is never wiped, which means this may be a leftover from an earlier run rather than something this command created.", path, STRUM_SIDE_EFFECTS_DIRNAME);
 }
 
 static void strum_hint_unknown_directive(const char *line) {
   assert(line);
 
   if (*line != ':') {
-    LOGCIE_WARN("NOTE: control lines have to begin with ':'.");
+    STRUM_NOTE("control lines have to begin with ':'.");
     return;
   }
 
@@ -1361,7 +1434,7 @@ static void strum_hint_unknown_directive(const char *line) {
     const char *tag = tspec_directives[i].tag;
 
     if (strncmp(line + 1, tag, strlen(tag)) == 0) {
-      LOGCIE_WARN("NOTE: ':%s' takes its value after exactly one space.", tag);
+      STRUM_NOTE("':%s' takes its value after exactly one space.", tag);
       return;
     }
   }
@@ -1423,7 +1496,7 @@ static uint8_t strum_check_stream(const TspecAssertion *assertion, const TspecEx
 
   if (capture->truncated) {
     LOGCIE_ERROR("%s does not contain the expected substring in the first %zu of %zu bytes", name, capture->size, capture->total);
-    LOGCIE_WARN("NOTE: the rest was not captured, so a match past that point would be missed. Raise STRUM_MAX_CAPTURE_SIZE, or make the command less chatty.");
+    STRUM_NOTE("the rest was not captured, so a match past that point would be missed. Raise STRUM_MAX_CAPTURE_SIZE, or make the command less chatty.");
     strum_log_bytes("expected", expected->data, expected->size, expected->size);
     return 0;
   }
@@ -1435,6 +1508,8 @@ static uint8_t strum_check_stream(const TspecAssertion *assertion, const TspecEx
 }
 
 static uint8_t strum_check_file(const TspecAssertion *assertion, const char *base_dir) {
+  LOGCIE_TRACE("strum_check_file(%p, \"%s\")", (void *)assertion, base_dir);
+
   STRUM_ASSERT_ALL_CASES(TspecAssertionType_Count, 8);
 
   assert(assertion);
@@ -1484,7 +1559,7 @@ static uint8_t strum_check_file(const TspecAssertion *assertion, const char *bas
     LOGCIE_ERROR("Size mismatch for '%s': expected %zu bytes, got %lld", file->path, file->content.size, (long long)st.st_size);
 
     if ((size_t)st.st_size == file->content.size + 1) {
-      LOGCIE_WARN("NOTE: the file is exactly one byte longer, which is usually a trailing newline the declared size leaves out.");
+      STRUM_NOTE("the file is exactly one byte longer, which is usually a trailing newline the declared size leaves out.");
     }
 
     return 0;
@@ -1631,7 +1706,7 @@ static uint8_t strum_finish_command(StrumRunner *runner) {
 
   if (runner->result.timed_out) {
     LOGCIE_ERROR("Command '%s' exceeded its %dms timeout", runner->cmd.name, runner->cmd.timeout_ms);
-    LOGCIE_WARN("NOTE: raise :int timeout_ms if the command is simply slow. Commands get /dev/null on stdin, so waiting for input is not the cause.");
+    STRUM_NOTE("raise :int timeout_ms if the command is simply slow. Commands get /dev/null on stdin, so waiting for input is not the cause.");
     return 0;
   }
 
@@ -1639,6 +1714,8 @@ static uint8_t strum_finish_command(StrumRunner *runner) {
 }
 
 static uint8_t strum_flush_command(StrumRunner *runner) {
+  LOGCIE_TRACE("strum_flush_command(%p)", (void *)runner);
+
   assert(runner);
 
   if (!runner->have_cmd) {
@@ -1670,6 +1747,8 @@ static uint8_t strum_flush_command(StrumRunner *runner) {
 }
 
 static void strum_conclude_test(StrumRunner *runner) {
+  LOGCIE_TRACE("strum_conclude_test(%p)", (void *)runner);
+
   assert(runner);
 
   if (!runner->have_test) {
@@ -1890,8 +1969,11 @@ static void strum_discover(const char *dir, StrumFileList *list, size_t depth) {
   closedir(d);
 }
 
-static uint8_t strum_collect_target(const char *target, StrumFileList *list) {
-  LOGCIE_TRACE("strum_collect_target(\"%s\", %p)", target, (void *)list);
+// NOTE: `required` separates "you asked for this and it is not there", which
+// is an error, from the default target simply not existing, which just means
+// the directory strum was run in holds no tests.
+static uint8_t strum_collect_target(const char *target, StrumFileList *list, uint8_t required) {
+  LOGCIE_TRACE("strum_collect_target(\"%s\", %p, %u)", target, (void *)list, required);
 
   assert(target);
   assert(list);
@@ -1899,6 +1981,11 @@ static uint8_t strum_collect_target(const char *target, StrumFileList *list) {
   struct stat st;
 
   if (stat(target, &st) != 0) {
+    if (!required && errno == ENOENT) {
+      LOGCIE_DEBUG("No '%s' directory here", target);
+      return 1;
+    }
+
     LOGCIE_ERROR("Cannot read '%s': %s", target, strerror(errno));
     return 0;
   }
@@ -1991,13 +2078,101 @@ static uint8_t strum_log_filter(const void *data, Logcie_Log *log) {
     return 0;
   }
 
-  return strcmp(log->module, LOGCIE_MODULE) == 0 || strcmp(log->module, "optly") == 0;
+  if (strcmp(log->module, "optly") == 0) {
+    return 1;
+  }
+
+  // NOTE: matches "STRUM" and "STRUM:<label>" alike, since the part after the
+  // colon is a display label rather than a different module.
+  size_t len = strlen(LOGCIE_MODULE);
+
+  return strncmp(log->module, LOGCIE_MODULE, len) == 0 && (log->module[len] == '\0' || log->module[len] == ':');
+}
+
+static const char *strum_level_labels[] = {"TRACE", "DEBUG", "VERB", "INFO", "WARN", "ERROR", "FATAL"};
+
+static const char *strum_level_colors[] = {
+  LOGCIE_COLOR_GRAY,
+  LOGCIE_COLOR_GRAY,
+  LOGCIE_COLOR_GRAY,
+  LOGCIE_COLOR_BLUE,
+  LOGCIE_COLOR_YELLOW,
+  LOGCIE_COLOR_RED,
+  LOGCIE_COLOR_BRIGHT_RED,
+};
+
+STRUM_ASSERT_ALL_CASES(Count_LOGCIE_LEVEL, 7);
+_Static_assert(sizeof(strum_level_labels) / sizeof(strum_level_labels[0]) == Count_LOGCIE_LEVEL, "strum_level_labels is missing a level");
+_Static_assert(sizeof(strum_level_colors) / sizeof(strum_level_colors[0]) == Count_LOGCIE_LEVEL, "strum_level_colors is missing a level");
+
+// NOTE: a label that names a real level borrows that level's colour, so an
+// "INFO:" detail line reads as info even though it was logged at WARN to get
+// past -q. Anything else falls back to the colour of the level it was logged at.
+static const char *strum_label_color(const char *label, Logcie_LogLevel level) {
+  assert(label);
+  assert(level < Count_LOGCIE_LEVEL);
+
+  for (size_t i = 0; i < Count_LOGCIE_LEVEL; i++) {
+    if (strcmp(label, strum_level_labels[i]) == 0) {
+      return strum_level_colors[i];
+    }
+  }
+
+  return strum_level_colors[level];
+}
+
+// NOTE: logcie's own formatter takes the label from log.level, so a pseudo
+// label like NOTE cannot be expressed through it. Everything after a ':' in
+// the module is treated as a display label here, which lets a line's label be
+// chosen independently of the severity that decides whether it prints at all.
+static size_t strum_log_formatter(Logcie_Writer *writer, void *user_data, Logcie_Log log, va_list *args) {
+  (void)user_data;
+
+  assert(writer);
+  assert(writer->data);
+  assert(log.level < Count_LOGCIE_LEVEL);
+
+  char        module[64] = {0};
+  const char *label      = NULL;
+
+  if (log.module) {
+    const char *colon = strchr(log.module, ':');
+
+    if (colon) {
+      size_t len = (size_t)(colon - log.module);
+
+      if (len >= sizeof(module)) {
+        len = sizeof(module) - 1;
+      }
+
+      memcpy(module, log.module, len);
+      label = colon + 1;
+    } else {
+      snprintf(module, sizeof(module), "%s", log.module);
+    }
+  }
+
+  if (!label || *label == '\0') {
+    label = strum_level_labels[log.level];
+  }
+
+  char tag[16];
+  snprintf(tag, sizeof(tag), "%s:", label);
+
+  size_t written = 0;
+
+  written += writer->write(writer->data, LOGCIE_COLOR_GRAY "[%s]" LOGCIE_COLOR_RESET " ", NULL, module);
+  written += writer->write(writer->data, "%s%-7s" LOGCIE_COLOR_RESET, NULL, strum_label_color(label, log.level), tag);
+  written += writer->write(writer->data, log.msg, args);
+  written += writer->write(writer->data, "\n", NULL);
+
+  return written;
 }
 
 static Logcie_Sink strum_sink = {
-  .formatter = {logcie_printf_formatter, (void *)(LOGCIE_COLOR_GRAY "[$M]$r $c$L$r:$<6$m")},
-  .writer    = {logcie_printf_writer,    NULL                                             },
-  .filter    = {strum_log_filter,        &strum_min_level                                 },
+  .formatter = {strum_log_formatter,  NULL            },
+  .writer    = {logcie_printf_writer, NULL            },
+  .filter    = {strum_log_filter,     &strum_min_level},
 };
 
 static Logcie_LogLevel strum_level_from_name(const char *name) {
@@ -2038,7 +2213,7 @@ int32_t main(int32_t argc, char **argv) {
   };
 
   OptlyPositional positionals[] = {
-    optly_positional("target", "A .tspec file or a directory to search (default: tests)", .min = 0, .max = 0),
+    optly_positional("target", "A .tspec file or a directory to search (default: " STRUM_DEFAULT_TARGET ")", .min = 0, .max = 0),
     NULL_POSITIONAL,
   };
 
@@ -2078,12 +2253,12 @@ int32_t main(int32_t argc, char **argv) {
   OptlyPositional *targets = optly_get_positional(&cmd, "target");
 
   if (!targets || targets->count == 0) {
-    if (!strum_collect_target("tests", &list)) {
+    if (!strum_collect_target(STRUM_DEFAULT_TARGET, &list, 0)) {
       return STRUM_EXIT_ERROR;
     }
   } else {
     for (size_t i = 0; i < targets->count; i++) {
-      if (!strum_collect_target(targets->values[i], &list)) {
+      if (!strum_collect_target(targets->values[i], &list, 1)) {
         return STRUM_EXIT_ERROR;
       }
     }
