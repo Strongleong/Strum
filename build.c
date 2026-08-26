@@ -1,3 +1,14 @@
+/**
+ * build.c -- the build system for strum.
+ *
+ * Bootstraps itself: `cc build.c -o build` once, then `./build`.
+ *
+ * NOTE: targets are listed explicitly rather than discovered by walking the
+ * tree. Walking meant descending into out/ and tests/ and trying to compile
+ * whatever turned up there, and it made the output path depend on where a
+ * source happened to sit. Adding a target is one line in strum_targets.
+ */
+
 #include <assert.h>
 #include <errno.h>
 #include <stdint.h>
@@ -34,6 +45,10 @@
 #define OPTLY_NO_EXIT
 #include "./thirdparty/optly.h"
 
+// ============================================================================
+// Constants
+// ============================================================================
+
 #define BUILD_MAX_PATH    4096
 #define BUILD_MAX_ARGV    32
 #define BUILD_MAX_CMDLINE 1024
@@ -41,6 +56,10 @@
 #define BUILD_EXIT_OK    0
 #define BUILD_EXIT_ERROR 1
 #define BUILD_EXIT_USAGE 2
+
+// ============================================================================
+// Types
+// ============================================================================
 
 typedef struct BuildTarget {
   const char *source;
@@ -52,7 +71,6 @@ typedef struct BuildOptions {
   const char *outdir;
 
   uint8_t debug;
-  uint8_t pedantic;
   uint8_t dry_run;
 } BuildOptions;
 
@@ -64,6 +82,10 @@ static const BuildTarget build_targets[] = {
 // NOTE: the runner is the first target, so --run knows what to start without
 // a second list to keep in sync.
 #define BUILD_RUN_TARGET build_targets[0]
+
+// ============================================================================
+// Logging
+// ============================================================================
 
 static Logcie_LogLevel build_min_level = LOGCIE_LEVEL_INFO;
 
@@ -87,6 +109,10 @@ static void build_log_init(void) {
   build_sink.writer.data = stdout;
   logcie_add_sink(&build_sink);
 }
+
+// ============================================================================
+// Processes
+// ============================================================================
 
 static size_t build_cmd_to_string(char *const argv[], char *out, size_t out_cap) {
   assert(argv);
@@ -177,6 +203,10 @@ static int32_t build_run_command(char *const argv[]) {
 #endif
 }
 
+// ============================================================================
+// Building
+// ============================================================================
+
 static uint8_t build_ensure_outdir(const char *outdir) {
   assert(outdir);
 
@@ -220,11 +250,6 @@ static uint8_t build_target(const BuildTarget *target, const BuildOptions *optio
   argv[argc++] = "-Wextra";
   argv[argc++] = "-std=c11";
 
-  if (options->pedantic) {
-    argv[argc++] = "-pedantic";
-    argv[argc++] = "-DLOGCIE_PEDANTIC";
-  }
-
   if (options->debug) {
     argv[argc++] = "-ggdb";
 #ifndef _WIN32
@@ -264,7 +289,6 @@ int32_t main(int32_t argc, char **argv) {
 
   OptlyFlag flags[] = {
     optly_flag_bool("debug", 'd', "Compile with debug flags", .value.as_bool = false),
-    optly_flag_bool("pedantic", 'p', "Enable pedantic compilation flags", .value.as_bool = false),
     optly_flag_bool("silent", 's', "Only report warnings and errors", .value.as_bool = false),
     optly_flag_bool("dry-run", 'n', "Show the compile commands without running them", .value.as_bool = false),
     optly_flag_bool("run", 'r', "Run the built runner afterwards", .value.as_bool = false),
@@ -320,7 +344,6 @@ int32_t main(int32_t argc, char **argv) {
     .compiler = optly_flag_value_string(&command, "compiler"),
     .outdir   = outdir,
     .debug    = optly_flag_value_bool(&command, "debug") ? 1 : 0,
-    .pedantic = optly_flag_value_bool(&command, "pedantic") ? 1 : 0,
     .dry_run  = optly_flag_value_bool(&command, "dry-run") ? 1 : 0,
   };
 
