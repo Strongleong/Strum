@@ -221,6 +221,7 @@ typedef struct TspecStream {
 
   uint8_t head[STRUM_STREAM_HEAD_SIZE + 1];
   size_t  head_size;
+  uint8_t shown;
 
   size_t total;
 } TspecStream;
@@ -1756,14 +1757,14 @@ static void strum_hint_unknown_directive(const char *line) {
 // Validation
 // ============================================================================
 
-static uint8_t strum_check_stream(const TspecAssertion *assertion, const TspecExecResult *result) {
+static uint8_t strum_check_stream(const TspecAssertion *assertion, TspecExecResult *result) {
   STRUM_ASSERT_ALL_CASES(TspecAssertionType_Count, 8);
 
   assert(assertion);
   assert(result);
 
-  const TspecBlob   *expected = &assertion->value.as_blob;
-  const TspecStream *stream;
+  const TspecBlob *expected = &assertion->value.as_blob;
+  TspecStream     *stream;
 
   switch (assertion->type) {
     case TSPEC_ASSERT_STDOUT:
@@ -1799,6 +1800,8 @@ static uint8_t strum_check_stream(const TspecAssertion *assertion, const TspecEx
   if (matcher->kind == TSPEC_MATCH_EXACT && matcher->diverged && expected->size != stream->total) {
     STRUM_DETAIL("  first difference at byte %zu", matcher->diverged_at);
   }
+
+  stream->shown = 1;
 
   strum_log_bytes("expected", expected->data, expected->size, expected->size);
   strum_log_bytes("actual  ", stream->head, stream->head_size, stream->total);
@@ -1887,7 +1890,25 @@ static uint8_t strum_check_file(const TspecAssertion *assertion, const char *bas
   return 1;
 }
 
-static uint8_t strum_validate_assertions(const TspecCommand *cmd, const TspecExecResult *result, const char *base_dir) {
+// NOTE: a command can fail with no stream assertion having run at all -- a bare
+// :int return mismatch, or a timeout -- and then what the command actually
+// wrote is the only thing that explains why. Anything a failing stream
+// assertion already printed is skipped so nothing appears twice.
+static void strum_log_unshown_streams(TspecExecResult *result) {
+  assert(result);
+
+  if (!result->out.shown && result->out.total > 0) {
+    strum_log_bytes("stdout  ", result->out.head, result->out.head_size, result->out.total);
+    result->out.shown = 1;
+  }
+
+  if (!result->err.shown && result->err.total > 0) {
+    strum_log_bytes("stderr  ", result->err.head, result->err.head_size, result->err.total);
+    result->err.shown = 1;
+  }
+}
+
+static uint8_t strum_validate_assertions(const TspecCommand *cmd, TspecExecResult *result, const char *base_dir) {
   LOGCIE_TRACE("strum_validate_assertions(%p, %p, \"%s\")", (void *)cmd, (void *)result, base_dir);
 
   STRUM_ASSERT_ALL_CASES(TspecAssertionType_Count, 8);
@@ -2082,16 +2103,23 @@ static uint8_t strum_finish_command(StrumRunner *runner) {
   }
 
   if (runner->result.start_failure.stage != STRUM_CHILD_OK) {
+    strum_log_unshown_streams(&runner->result);
     return 0;
   }
 
   if (runner->result.timed_out) {
     LOGCIE_ERROR("Command '%s' exceeded its %dms timeout", runner->cmd.name, runner->cmd.timeout_ms);
     STRUM_NOTE("raise :int timeout_ms if the command is simply slow. Commands get /dev/null on stdin, so waiting for input is not the cause.");
+    strum_log_unshown_streams(&runner->result);
     return 0;
   }
 
-  return strum_validate_assertions(&runner->cmd, &runner->result, runner->base_dir);
+  if (strum_validate_assertions(&runner->cmd, &runner->result, runner->base_dir)) {
+    return 1;
+  }
+
+  strum_log_unshown_streams(&runner->result);
+  return 0;
 }
 
 static uint8_t strum_flush_command(StrumRunner *runner) {
