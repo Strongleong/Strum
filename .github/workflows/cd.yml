@@ -1,0 +1,36 @@
+name: CD
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and test
+        run: |
+          cc build.c -o build
+          ./build -r
+
+      - name: Package binary
+        run: |
+          mkdir -p dist
+          cp ./out/strum dist/strum
+          chmod +x dist/strum
+          tar -czf strum-linux-amd64.tar.gz -C dist strum
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            strum-linux-amd64.tar.gz
+            ./out/strum
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
