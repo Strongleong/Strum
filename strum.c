@@ -63,7 +63,7 @@
 // Constants
 // ============================================================================
 
-#define STRUM_VERSION "0.1.0"
+#define STRUM_VERSION "1.0.0"
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
