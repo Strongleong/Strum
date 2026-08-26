@@ -1,0 +1,6 @@
+:test t
+:command x
+:blob executable 4
+true
+:blob stdin 4
+data

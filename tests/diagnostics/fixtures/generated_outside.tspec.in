@@ -1,0 +1,5 @@
+:test t
+:command e
+:blob executable 4
+true
+:file 13 generated.log

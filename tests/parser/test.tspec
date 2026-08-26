@@ -1,0 +1,67 @@
+:test blob_content_is_never_read_as_directives
+:command run
+:blob executable 15
+../../out/strum
+:blob args 39
+fixtures/blob_holds_directives.tspec.in
+:int return 0
+:blob stdout_contains 17
+1 total, 1 passed
+:test blank_lines_and_indentation_are_ignored
+:command blank
+:blob executable 15
+../../out/strum
+:blob args 29
+fixtures/blank_lines.tspec.in
+:int return 0
+:command indented
+:blob executable 15
+../../out/strum
+:blob args 26
+fixtures/indented.tspec.in
+:int return 0
+:test a_command_outside_a_test_is_rejected
+:command run
+:blob executable 15
+../../out/strum
+:blob args 38
+fixtures/command_outside_test.tspec.in
+:int return 2
+:blob stdout_contains 17
+outside of a test
+:test a_field_outside_a_command_is_rejected
+:command run
+:blob executable 15
+../../out/strum
+:blob args 39
+fixtures/field_outside_command.tspec.in
+:int return 2
+:blob stdout_contains 20
+outside of a command
+:test a_command_without_an_executable_is_rejected
+:command run
+:blob executable 15
+../../out/strum
+:blob args 31
+fixtures/no_executable.tspec.in
+:int return 2
+:blob stdout_contains 17
+has no executable
+:test stdin_is_reserved_and_rejected
+:command run
+:blob executable 15
+../../out/strum
+:blob args 32
+fixtures/stdin_reserved.tspec.in
+:int return 2
+:blob stdout_contains 17
+stdin is reserved
+:test crlf_line_endings_are_rejected
+:command run
+:blob executable 15
+../../out/strum
+:blob args 22
+fixtures/crlf.tspec.in
+:int return 2
+:blob stdout_contains 4
+CRLF

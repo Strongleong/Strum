@@ -1,0 +1,71 @@
+:test return_code_is_checked
+:command zero
+:blob executable 4
+true
+:int return 0
+:command nonzero
+:blob executable 5
+false
+:int return 1
+:test stdout_and_stderr_match_exactly
+:command out
+:blob executable 4
+echo
+:blob args 12
+exact stdout
+:blob stdout 13
+exact stdout
+
+:blob stderr 0
+
+:command err
+:blob executable 4
+bash
+:blob args 26
+-c "echo exact stderr >&2"
+:blob stdout 0
+
+:blob stderr 13
+exact stderr
+
+:test substring_assertions_match
+:command out
+:blob executable 4
+echo
+:blob args 19
+the quick brown fox
+:blob stdout_contains 11
+quick brown
+:command err
+:blob executable 4
+bash
+:blob args 32
+-c "echo warning: something >&2"
+:blob stderr_contains 8
+warning:
+:test an_empty_substring_matches_anything
+:command silent
+:blob executable 4
+true
+:blob stdout_contains 0
+
+:blob stderr_contains 0
+
+:blob stdout 0
+
+:command noisy
+:blob executable 4
+echo
+:blob args 5
+words
+:blob stdout_contains 0
+
+:test binary_safe_blobs_survive_a_round_trip
+:command tabs_and_newlines
+:blob executable 6
+printf
+:blob args 7
+a\tb\nc
+:blob stdout 5
+a	b
+c

@@ -1,0 +1,11 @@
+
+
+:test tolerates_blank_lines
+
+:command ok
+
+:blob executable 4
+true
+
+:int return 0
+

@@ -1,0 +1,32 @@
+:test arguments_split_on_spaces
+:command three_args
+:blob executable 6
+printf
+:blob args 14
+%s|%s|%s a b c
+:blob stdout 5
+a|b|c
+:test quotes_group_an_argument
+:command one_arg
+:blob executable 6
+printf
+:blob args 10
+%s "a b c"
+:blob stdout 5
+a b c
+:test doubled_quotes_are_a_literal_quote
+:command literal_quote
+:blob executable 6
+printf
+:blob args 15
+%s "say ""hi"""
+:blob stdout 8
+say "hi"
+:test runs_of_spaces_are_one_separator
+:command two_args
+:blob executable 6
+printf
+:blob args 12
+%s|%s a    b
+:blob stdout 3
+a|b

@@ -1,0 +1,3 @@
+:test t
+:command x
+:int return 0

@@ -1,0 +1,33 @@
+:test file_exists_and_is_missing
+:command create
+:blob executable 5
+touch
+:blob args 18
+.side_effects/made
+:file 18 .side_effects/made
+:file_missing 19 .side_effects/never
+:command remove
+:blob executable 2
+rm
+:blob args 18
+.side_effects/made
+:file_missing 18 .side_effects/made
+:test file_contents_are_compared_exactly
+:command write
+:blob executable 4
+bash
+:blob args 41
+-c "printf hello > .side_effects/out.txt"
+:file_contains 21 .side_effects/out.txt 5
+hello
+:test side_effects_is_wiped_before_each_run
+:command nothing_left_over
+:blob executable 4
+true
+:file_missing 22 .side_effects/leftover
+:command leave_something
+:blob executable 5
+touch
+:blob args 22
+.side_effects/leftover
+:file 22 .side_effects/leftover

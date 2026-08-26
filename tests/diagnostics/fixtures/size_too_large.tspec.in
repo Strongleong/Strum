@@ -1,0 +1,5 @@
+:test t
+:command e
+:blob executable 5
+true
+:int return 0

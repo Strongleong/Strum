@@ -1,0 +1,7 @@
+:test t
+:command suicide
+:blob executable 4
+bash
+:blob args 15
+-c "kill -9 $$"
+:int return 0

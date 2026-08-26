@@ -1,0 +1,8 @@
+:test t
+:command reader
+:blob executable 3
+cat
+:int timeout_ms 5000
+:int return 0
+:blob stdout 0
+

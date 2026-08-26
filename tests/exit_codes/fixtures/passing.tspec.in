@@ -1,0 +1,5 @@
+:test passes
+:command ok
+:blob executable 4
+true
+:int return 0

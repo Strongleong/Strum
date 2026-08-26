@@ -1,0 +1,8 @@
+:test t
+:command e
+:blob executable 4
+echo
+:blob args 2
+hi
+:blob stdout 2
+hi

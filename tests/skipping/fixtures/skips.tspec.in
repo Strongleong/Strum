@@ -1,0 +1,18 @@
+:test aborts_after_failure
+:command first
+:blob executable 4
+true
+:int return 0
+:command fails
+:blob executable 5
+false
+:int return 0
+:command never_runs
+:blob executable 4
+true
+:int return 0
+:test still_runs
+:command later
+:blob executable 4
+true
+:int return 0

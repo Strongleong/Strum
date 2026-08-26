@@ -1,0 +1,8 @@
+:test t
+:command slow
+:blob executable 5
+sleep
+:blob args 2
+30
+:int timeout_ms 300
+:int return 0

@@ -1,0 +1,9 @@
+:test one_test_only
+:command echoer
+:blob executable 4
+echo
+:blob args 10
+:test fake
+:blob stdout 11
+:test fake
+

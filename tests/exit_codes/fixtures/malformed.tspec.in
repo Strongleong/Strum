@@ -1,0 +1,6 @@
+:test broken
+:command x
+:blob executable 4
+true
+:blob nonsense 3
+abc

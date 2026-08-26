@@ -1,0 +1,5 @@
+:test t
+:command e
+:blob executable 29
+definitely_not_a_real_command
+:int return 0
