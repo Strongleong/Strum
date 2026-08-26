@@ -1,2 +1,4 @@
 out/
 build
+tests/*/.side_effects/
+tests/*/fixtures/.side_effects/
