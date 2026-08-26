@@ -76,11 +76,13 @@
 #define TSPEC_MAX_ARGV       64
 #define TSPEC_MAX_ASSERTIONS 16
 
-// NOTE: captured output gets a far larger budget than an expected blob. An
-// expected blob is hand-written and there are up to TSPEC_MAX_ASSERTIONS of
-// them per command; captured output comes from a compiler having a bad day and
-// there are two per command. This lives in .bss (see main), not on the stack.
-#define STRUM_MAX_CAPTURE_SIZE 1048576
+// NOTE: output is matched as it streams, so nothing here bounds how much a
+// command may produce. STRUM_READ_CHUNK is one read(); the head is kept purely
+// so a failure can show what the command actually wrote.
+#define STRUM_READ_CHUNK        4096
+#define STRUM_STREAM_HEAD_SIZE  8192
+#define STRUM_REPORT_SIZE       65536
+#define STRUM_NAME_COLUMN       52
 #define STRUM_MAX_PATH         512
 #define STRUM_MAX_SPEC_FILES   512
 #define STRUM_MAX_DEPTH        32
@@ -125,13 +127,6 @@ typedef struct TspecBlob {
 // They differ once output passes STRUM_MAX_CAPTURE_SIZE, and keeping both is
 // what lets an exact-match assertion still be decided correctly on a command
 // that floods: a size comparison needs `total`, not the truncated prefix.
-typedef struct TspecCapture {
-  uint8_t data[STRUM_MAX_CAPTURE_SIZE + 1];
-  size_t  size;
-  size_t  total;
-  uint8_t truncated;
-} TspecCapture;
-
 typedef enum TspecAssertionType {
   TSPEC_ASSERT_RETURN = 0,
   TSPEC_ASSERT_STDOUT,
@@ -173,12 +168,74 @@ typedef struct TspecCommand {
   size_t         assertion_count;
 } TspecCommand;
 
+typedef enum TspecMatchKind {
+  TSPEC_MATCH_EXACT = 0,
+  TSPEC_MATCH_CONTAINS,
+} TspecMatchKind;
+
+// NOTE: one per stream assertion, advanced chunk by chunk as the command runs
+// rather than by comparing a buffer afterwards. `offset` is how much of an
+// exact expectation has matched so far; `found` is whether a substring has
+// turned up yet.
+typedef struct TspecMatcher {
+  const TspecAssertion *assertion;
+  const TspecBlob      *expected;
+  TspecMatchKind        kind;
+
+  size_t  offset;
+  size_t  diverged_at;
+  uint8_t diverged;
+  uint8_t excess;
+  uint8_t found;
+} TspecMatcher;
+
+// NOTE: a substring can straddle the boundary between two reads, so the last
+// `overlap` bytes of each chunk are carried into the window that the next one
+// is appended to. overlap is one less than the longest substring looked for,
+// which is the most that can span a boundary without being found already.
+//
+// NOTE: `head` is diagnostics only. Matching never reads it, so a command may
+// write gigabytes and still be compared exactly.
+typedef struct TspecStream {
+  const char *name;
+
+  TspecMatcher matchers[TSPEC_MAX_ASSERTIONS];
+  size_t       matcher_count;
+
+  uint8_t window[TSPEC_MAX_BLOB_SIZE + STRUM_READ_CHUNK];
+  size_t  window_size;
+  size_t  overlap;
+
+  uint8_t head[STRUM_STREAM_HEAD_SIZE + 1];
+  size_t  head_size;
+
+  size_t total;
+} TspecStream;
+
+// NOTE: a child that never reached execvp reports why through a close-on-exec
+// pipe. Without it the parent sees only exit status 127 and cannot tell "no
+// such executable" from "could not enter the test directory" -- the two most
+// common setup mistakes, and the two hardest to tell apart from a distance.
+typedef enum StrumChildStage {
+  STRUM_CHILD_OK = 0,
+  STRUM_CHILD_CHDIR,
+  STRUM_CHILD_STDIN,
+  STRUM_CHILD_EXEC,
+} StrumChildStage;
+
+typedef struct StrumChildReport {
+  int32_t stage;
+  int32_t error;
+} StrumChildReport;
+
 typedef struct TspecExecResult {
   int32_t return_code;
   uint8_t timed_out;
 
-  TspecCapture out;
-  TspecCapture err;
+  StrumChildReport start_failure;
+
+  TspecStream out;
+  TspecStream err;
 } TspecExecResult;
 
 typedef enum TspecDirectiveId {
@@ -204,12 +261,26 @@ typedef struct TspecDirectiveDef {
   TspecDirectiveId id;
 } TspecDirectiveDef;
 
+// NOTE: `failed` exists because tspec_reader_next_line reports both "no more
+// lines" and "this line is malformed" by returning NULL, and a caller that
+// cannot tell them apart would treat a broken file as one that simply ended.
 typedef struct TspecReader {
   FILE       *file;
   const char *path;
   uint32_t    line_number;
+  uint8_t     failed;
   char        line[TSPEC_MAX_LINE_SIZE];
 } TspecReader;
+
+// NOTE: a passing test should cost one line. Everything a test logs while it
+// runs is captured here instead of printed, and is thrown away when the test
+// passes -- so the detail exists for the failures that need it without the
+// noise for the ones that do not.
+typedef struct StrumReport {
+  char    data[STRUM_REPORT_SIZE];
+  size_t  size;
+  uint8_t overflowed;
+} StrumReport;
 
 // NOTE: merged after a file finishes rather than incremented into a shared
 // counter during it, so a thread pool needs no lock here.
@@ -245,6 +316,8 @@ typedef struct StrumRunner {
   uint8_t have_test;
   uint8_t have_cmd;
   uint8_t test_failed;
+
+  StrumReport report;
 
   StrumOutcome outcome;
 } StrumRunner;
@@ -624,7 +697,8 @@ static const char *tspec_reader_next_line(TspecReader *reader) {
     // explicitly allows). len - 2 must not be evaluated unless len >= 2,
     // otherwise this underflows (len is size_t) and reads out of bounds.
     if (len >= 2 && reader->line[len - 2] == '\r') {
-      LOGCIE_FATAL("%s:%u: CRLF line endings are not allowed", reader->path, reader->line_number);
+      LOGCIE_ERROR("%s:%u: CRLF line endings are not allowed", reader->path, reader->line_number);
+      reader->failed = 1;
       return NULL;
     }
 
@@ -636,7 +710,8 @@ static const char *tspec_reader_next_line(TspecReader *reader) {
   // line longer than the buffer. Left alone, the second case silently splits
   // into two bogus lines instead of erroring.
   if (!feof(reader->file)) {
-    LOGCIE_FATAL("%s:%u: Control line exceeds %d bytes", reader->path, reader->line_number, TSPEC_MAX_LINE_SIZE - 1);
+    LOGCIE_ERROR("%s:%u: Control line exceeds %d bytes", reader->path, reader->line_number, TSPEC_MAX_LINE_SIZE - 1);
+    reader->failed = 1;
     return NULL;
   }
 
@@ -888,7 +963,7 @@ static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd,
         return 0;
       }
 
-      LOGCIE_DEBUG("Timeout for '%s' set to %dms", cmd->name, cmd->timeout_ms);
+      LOGCIE_VERBOSE("Timeout for '%s' set to %dms", cmd->name, cmd->timeout_ms);
       return 1;
     }
 
@@ -953,25 +1028,150 @@ static void strum_set_nonblocking(int32_t fd) {
   }
 }
 
-static void strum_capture_reset(TspecCapture *capture) {
-  assert(capture);
+static void strum_stream_init(TspecStream *stream, const char *name, const TspecCommand *cmd, TspecAssertionType exact_type, TspecAssertionType contains_type) {
+  assert(stream);
+  assert(name);
+  assert(cmd);
 
-  capture->data[0]   = '\0';
-  capture->size      = 0;
-  capture->total     = 0;
-  capture->truncated = 0;
+  memset(stream, 0, sizeof(*stream));
+  stream->name = name;
+
+  for (size_t i = 0; i < cmd->assertion_count; i++) {
+    const TspecAssertion *assertion = &cmd->assertions[i];
+
+    if (assertion->type != exact_type && assertion->type != contains_type) {
+      continue;
+    }
+
+    TspecMatcher *matcher = &stream->matchers[stream->matcher_count++];
+
+    matcher->assertion = assertion;
+    matcher->expected  = &assertion->value.as_blob;
+    matcher->kind      = assertion->type == exact_type ? TSPEC_MATCH_EXACT : TSPEC_MATCH_CONTAINS;
+
+    if (matcher->kind != TSPEC_MATCH_CONTAINS) {
+      continue;
+    }
+
+    // NOTE: an empty substring is contained in everything, including output
+    // that never arrives, so it is settled before a single byte is read.
+    if (matcher->expected->size == 0) {
+      matcher->found = 1;
+      continue;
+    }
+
+    if (matcher->expected->size - 1 > stream->overlap) {
+      stream->overlap = matcher->expected->size - 1;
+    }
+  }
 }
 
-// NOTE: resets bookkeeping only. A memset over the whole struct would clear
-// two megabytes of capture buffer before every single command for no benefit.
-static void strum_exec_result_reset(TspecExecResult *result) {
-  assert(result);
+static const TspecMatcher *strum_stream_matcher(const TspecStream *stream, const TspecAssertion *assertion) {
+  assert(stream);
+  assert(assertion);
 
-  result->return_code = 0;
-  result->timed_out   = 0;
+  for (size_t i = 0; i < stream->matcher_count; i++) {
+    if (stream->matchers[i].assertion == assertion) {
+      return &stream->matchers[i];
+    }
+  }
 
-  strum_capture_reset(&result->out);
-  strum_capture_reset(&result->err);
+  return NULL;
+}
+
+static void strum_matcher_feed_exact(TspecMatcher *matcher, const uint8_t *data, size_t size) {
+  assert(matcher);
+  assert(data);
+
+  if (matcher->diverged || matcher->excess) {
+    return;
+  }
+
+  const TspecBlob *expected  = matcher->expected;
+  size_t           remaining = expected->size - matcher->offset;
+  size_t           compare   = size < remaining ? size : remaining;
+
+  for (size_t i = 0; i < compare; i++) {
+    if (data[i] != expected->data[matcher->offset + i]) {
+      matcher->diverged    = 1;
+      matcher->diverged_at = matcher->offset + i;
+      return;
+    }
+  }
+
+  matcher->offset += compare;
+
+  if (size > compare) {
+    matcher->excess = 1;
+  }
+}
+
+static uint8_t strum_matcher_passed(const TspecMatcher *matcher) {
+  assert(matcher);
+
+  if (matcher->kind == TSPEC_MATCH_CONTAINS) {
+    return matcher->found;
+  }
+
+  return !matcher->diverged && !matcher->excess && matcher->offset == matcher->expected->size;
+}
+
+// NOTE: every byte the command writes passes through here exactly once, which
+// is what lets output of any size be matched against a bounded amount of memory.
+static void strum_stream_feed(TspecStream *stream, const uint8_t *data, size_t size) {
+  assert(stream);
+  assert(data);
+  assert(size <= STRUM_READ_CHUNK);
+
+  stream->total += size;
+
+  size_t room = STRUM_STREAM_HEAD_SIZE - stream->head_size;
+  size_t copy = size < room ? size : room;
+
+  if (copy > 0) {
+    memcpy(stream->head + stream->head_size, data, copy);
+    stream->head_size += copy;
+    stream->head[stream->head_size] = '\0';
+  }
+
+  uint8_t searching = 0;
+
+  for (size_t i = 0; i < stream->matcher_count; i++) {
+    TspecMatcher *matcher = &stream->matchers[i];
+
+    if (matcher->kind == TSPEC_MATCH_EXACT) {
+      strum_matcher_feed_exact(matcher, data, size);
+      continue;
+    }
+
+    if (!matcher->found) {
+      searching = 1;
+    }
+  }
+
+  if (!searching) {
+    return;
+  }
+
+  memcpy(stream->window + stream->window_size, data, size);
+  stream->window_size += size;
+
+  for (size_t i = 0; i < stream->matcher_count; i++) {
+    TspecMatcher *matcher = &stream->matchers[i];
+
+    if (matcher->kind != TSPEC_MATCH_CONTAINS || matcher->found) {
+      continue;
+    }
+
+    if (strum_bytes_contain(stream->window, stream->window_size, matcher->expected->data, matcher->expected->size)) {
+      matcher->found = 1;
+    }
+  }
+
+  if (stream->window_size > stream->overlap) {
+    memmove(stream->window, stream->window + stream->window_size - stream->overlap, stream->overlap);
+    stream->window_size = stream->overlap;
+  }
 }
 
 // NOTE: reading continues past the point the buffer fills, discarding the
@@ -979,33 +1179,17 @@ static void strum_exec_result_reset(TspecExecResult *result) {
 //
 // NOTE: no trace here despite the I/O -- this runs on every poll tick of every
 // command, so tracing it would bury the run rather than describe it.
-static void strum_capture_drain(int32_t fd, TspecCapture *capture, const char *name) {
+static void strum_stream_drain(int32_t fd, TspecStream *stream) {
   assert(fd >= 0);
-  assert(capture);
-  assert(name);
+  assert(stream);
 
-  uint8_t tmp[4096];
+  uint8_t chunk[STRUM_READ_CHUNK];
 
   for (;;) {
-    ssize_t n = read(fd, tmp, sizeof(tmp));
+    ssize_t n = read(fd, chunk, sizeof(chunk));
 
     if (n > 0) {
-      capture->total += (size_t)n;
-
-      size_t avail = STRUM_MAX_CAPTURE_SIZE - capture->size;
-      size_t copy  = (size_t)n < avail ? (size_t)n : avail;
-
-      if (copy > 0) {
-        memcpy(capture->data + capture->size, tmp, copy);
-        capture->size += copy;
-        capture->data[capture->size] = '\0';
-      }
-
-      if ((size_t)n > copy && !capture->truncated) {
-        capture->truncated = 1;
-        LOGCIE_WARN("%s exceeded the %d byte capture buffer, keeping the first %d bytes", name, STRUM_MAX_CAPTURE_SIZE, STRUM_MAX_CAPTURE_SIZE);
-      }
-
+      strum_stream_feed(stream, chunk, (size_t)n);
       continue;
     }
 
@@ -1021,7 +1205,7 @@ static void strum_capture_drain(int32_t fd, TspecCapture *capture, const char *n
       continue;
     }
 
-    LOGCIE_ERROR("%s read error: %s", name, strerror(errno));
+    LOGCIE_ERROR("%s read error: %s", stream->name, strerror(errno));
     break;
   }
 }
@@ -1103,6 +1287,30 @@ static uint8_t strum_build_argv(const TspecCommand *cmd, char storage[][TSPEC_MA
   return 1;
 }
 
+// NOTE: runs in the forked child, between fork and exec. write() is
+// async-signal-safe; logging from here is not, which is why the parent does
+// the reporting.
+static void strum_child_abort(int32_t report_fd, StrumChildStage stage) {
+  StrumChildReport report;
+
+  report.stage = (int32_t)stage;
+  report.error = errno;
+
+  ssize_t written = write(report_fd, &report, sizeof(report));
+  (void)written;
+
+  _exit(127);
+}
+
+static const char *strum_child_stage_name(int32_t stage) {
+  switch (stage) {
+    case STRUM_CHILD_CHDIR: return "enter the test directory";
+    case STRUM_CHILD_STDIN: return "open /dev/null for stdin";
+    case STRUM_CHILD_EXEC:  return "execute";
+    default:                return "start";
+  }
+}
+
 static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_dir, TspecExecResult *result) {
   LOGCIE_TRACE("strum_execute_command(%p, \"%s\", %p)", (void *)cmd, base_dir, (void *)result);
 
@@ -1110,7 +1318,13 @@ static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_d
   assert(base_dir);
   assert(result);
 
-  strum_exec_result_reset(result);
+  result->return_code           = 0;
+  result->timed_out             = 0;
+  result->start_failure.stage   = STRUM_CHILD_OK;
+  result->start_failure.error   = 0;
+
+  strum_stream_init(&result->out, "stdout", cmd, TSPEC_ASSERT_STDOUT, TSPEC_ASSERT_STDOUT_CONTAINS);
+  strum_stream_init(&result->err, "stderr", cmd, TSPEC_ASSERT_STDERR, TSPEC_ASSERT_STDERR_CONTAINS);
 
   LOGCIE_VERBOSE("Executing: '%s%s%s'", cmd->executable.data, cmd->args.size > 0 ? " " : "", cmd->args.data);
 
@@ -1140,6 +1354,30 @@ static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_d
     return 0;
   }
 
+  int32_t report_pipe[2];
+
+  if (pipe(report_pipe) == -1) {
+    LOGCIE_ERROR("pipe(report) failed for '%s': %s", cmd->name, strerror(errno));
+    close(stdout_pipe[0]);
+    close(stdout_pipe[1]);
+    close(stderr_pipe[0]);
+    close(stderr_pipe[1]);
+    return 0;
+  }
+
+  // NOTE: a successful execvp closes this end for us, which is how the parent
+  // learns the child got that far: it reads EOF instead of a report.
+  if (fcntl(report_pipe[1], F_SETFD, FD_CLOEXEC) == -1) {
+    LOGCIE_ERROR("fcntl(FD_CLOEXEC) failed for '%s': %s", cmd->name, strerror(errno));
+    close(stdout_pipe[0]);
+    close(stdout_pipe[1]);
+    close(stderr_pipe[0]);
+    close(stderr_pipe[1]);
+    close(report_pipe[0]);
+    close(report_pipe[1]);
+    return 0;
+  }
+
   pid_t pid = fork();
 
   if (pid == -1) {
@@ -1148,12 +1386,15 @@ static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_d
     close(stdout_pipe[1]);
     close(stderr_pipe[0]);
     close(stderr_pipe[1]);
+    close(report_pipe[0]);
+    close(report_pipe[1]);
     return 0;
   }
 
   if (pid == 0) {
     close(stdout_pipe[0]);
     close(stderr_pipe[0]);
+    close(report_pipe[0]);
 
     // The format reserves :blob stdin but does not define it yet, so a command
     // has no stdin. Without this the child inherits the runner's stdin and
@@ -1162,7 +1403,7 @@ static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_d
     int32_t null_fd = open("/dev/null", O_RDONLY);
 
     if (null_fd == -1) {
-      _exit(127);
+      strum_child_abort(report_pipe[1], STRUM_CHILD_STDIN);
     }
 
     dup2(null_fd, STDIN_FILENO);
@@ -1182,17 +1423,55 @@ static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_d
     // working directory is process-wide, so a parent-side chdir would be the
     // one thing that makes parallel file execution impossible.
     if (chdir(base_dir) != 0) {
-      _exit(127);
+      strum_child_abort(report_pipe[1], STRUM_CHILD_CHDIR);
     }
 
     execvp(argv[0], argv);
-    _exit(127);
+    strum_child_abort(report_pipe[1], STRUM_CHILD_EXEC);
   }
 
   setpgid(pid, pid);
 
   close(stdout_pipe[1]);
   close(stderr_pipe[1]);
+  close(report_pipe[1]);
+
+  // NOTE: this blocks only until the child execs or gives up, both of which
+  // happen immediately, so it costs nothing and removes all the guesswork.
+  for (;;) {
+    ssize_t n = read(report_pipe[0], &result->start_failure, sizeof(result->start_failure));
+
+    if (n == -1 && errno == EINTR) {
+      continue;
+    }
+
+    if (n != (ssize_t)sizeof(result->start_failure)) {
+      result->start_failure.stage = STRUM_CHILD_OK;
+    }
+
+    break;
+  }
+
+  close(report_pipe[0]);
+
+  if (result->start_failure.stage != STRUM_CHILD_OK) {
+    LOGCIE_ERROR(
+      "Command '%s' could not %s: %s",
+      cmd->name,
+      strum_child_stage_name(result->start_failure.stage),
+      strerror(result->start_failure.error)
+    );
+
+    if (result->start_failure.stage == STRUM_CHILD_EXEC) {
+      LOGCIE_ERROR("  executable: '%s'", cmd->executable.data);
+
+      if (strchr((const char *)cmd->executable.data, '/')) {
+        STRUM_NOTE("that name contains a '/', so it is resolved relative to '%s', not against PATH.", base_dir);
+      } else {
+        STRUM_NOTE("that name has no '/', so it is looked up on PATH rather than in the test directory.");
+      }
+    }
+  }
 
   strum_set_nonblocking(stdout_pipe[0]);
   strum_set_nonblocking(stderr_pipe[0]);
@@ -1238,8 +1517,8 @@ static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_d
 
     poll(fds, 2, wait_ms);
 
-    strum_capture_drain(stdout_pipe[0], &result->out, "stdout");
-    strum_capture_drain(stderr_pipe[0], &result->err, "stderr");
+    strum_stream_drain(stdout_pipe[0], &result->out);
+    strum_stream_drain(stderr_pipe[0], &result->err);
 
     pid_t reaped = waitpid(pid, &status, WNOHANG);
 
@@ -1255,15 +1534,15 @@ static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_d
     }
   }
 
-  strum_capture_drain(stdout_pipe[0], &result->out, "stdout");
-  strum_capture_drain(stderr_pipe[0], &result->err, "stderr");
+  strum_stream_drain(stdout_pipe[0], &result->out);
+  strum_stream_drain(stderr_pipe[0], &result->err);
 
   close(stdout_pipe[0]);
   close(stderr_pipe[0]);
 
   if (WIFEXITED(status)) {
     result->return_code = WEXITSTATUS(status);
-    LOGCIE_DEBUG("'%s' exited with code %d", cmd->name, result->return_code);
+    LOGCIE_VERBOSE("'%s' exited with code %d", cmd->name, result->return_code);
   } else if (WIFSIGNALED(status)) {
     int32_t sig         = WTERMSIG(status);
     result->return_code = -sig;
@@ -1276,8 +1555,8 @@ static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_d
     LOGCIE_ERROR("'%s' terminated abnormally", cmd->name);
   }
 
-  LOGCIE_DEBUG("stdout (%zu bytes): '%s'", result->out.size, result->out.data);
-  LOGCIE_DEBUG("stderr (%zu bytes): '%s'", result->err.size, result->err.data);
+  LOGCIE_DEBUG("stdout (%zu bytes): '%s'", result->out.total, result->out.head);
+  LOGCIE_DEBUG("stderr (%zu bytes): '%s'", result->err.total, result->err.head);
 
   return 1;
 }
@@ -1388,11 +1667,6 @@ static void strum_hint_blob_mismatch(const uint8_t *expected, size_t expected_si
 }
 
 static void strum_hint_return_code(int32_t actual) {
-  if (actual == 127) {
-    STRUM_NOTE("127 is what strum's own child exits with when the executable is not on PATH, or when the test's directory could not be entered.");
-    return;
-  }
-
   if (actual < 0) {
     STRUM_NOTE("a negative code means the process was killed by signal %d.", -actual);
   }
@@ -1450,60 +1724,48 @@ static uint8_t strum_check_stream(const TspecAssertion *assertion, const TspecEx
   assert(assertion);
   assert(result);
 
-  const TspecBlob *expected = &assertion->value.as_blob;
-
-  const TspecCapture *capture;
-  const char         *name;
-  uint8_t             exact;
+  const TspecBlob   *expected = &assertion->value.as_blob;
+  const TspecStream *stream;
 
   switch (assertion->type) {
-    case TSPEC_ASSERT_STDOUT:           capture = &result->out; name = "stdout"; exact = 1; break;
-    case TSPEC_ASSERT_STDERR:           capture = &result->err; name = "stderr"; exact = 1; break;
-    case TSPEC_ASSERT_STDOUT_CONTAINS:  capture = &result->out; name = "stdout"; exact = 0; break;
-    case TSPEC_ASSERT_STDERR_CONTAINS:  capture = &result->err; name = "stderr"; exact = 0; break;
+    case TSPEC_ASSERT_STDOUT:
+    case TSPEC_ASSERT_STDOUT_CONTAINS: stream = &result->out; break;
+
+    case TSPEC_ASSERT_STDERR:
+    case TSPEC_ASSERT_STDERR_CONTAINS: stream = &result->err; break;
+
     default:
       LOGCIE_ERROR("Internal error: %d is not a stream assertion", assertion->type);
       return 0;
   }
 
-  if (exact) {
-    // NOTE: comparing totals first is what lets a command that floods past the
-    // capture buffer still get a correct verdict. An expected blob can never
-    // exceed TSPEC_MAX_BLOB_SIZE, so a larger total is a mismatch by size and
-    // the bytes beyond the buffer are not needed to say so.
-    if (expected->size != capture->total) {
-      LOGCIE_ERROR("%s mismatch: expected %zu bytes, got %zu", name, expected->size, capture->total);
-      strum_log_bytes("expected", expected->data, expected->size, expected->size);
-      strum_log_bytes("actual  ", capture->data, capture->size, capture->total);
-      strum_hint_blob_mismatch(expected->data, expected->size, capture->data, capture->total, !capture->truncated);
-      return 0;
-    }
+  const TspecMatcher *matcher = strum_stream_matcher(stream, assertion);
 
-    if (strum_bytes_equal(capture->data, capture->size, expected->data, expected->size)) {
-      return 1;
-    }
-
-    LOGCIE_ERROR("%s mismatch", name);
-    strum_log_bytes("expected", expected->data, expected->size, expected->size);
-    strum_log_bytes("actual  ", capture->data, capture->size, capture->total);
-    strum_hint_blob_mismatch(expected->data, expected->size, capture->data, capture->total, !capture->truncated);
+  if (!matcher) {
+    LOGCIE_ERROR("Internal error: no matcher was set up for this %s assertion", stream->name);
     return 0;
   }
 
-  if (strum_bytes_contain(capture->data, capture->size, expected->data, expected->size)) {
+  if (strum_matcher_passed(matcher)) {
     return 1;
   }
 
-  if (capture->truncated) {
-    LOGCIE_ERROR("%s does not contain the expected substring in the first %zu of %zu bytes", name, capture->size, capture->total);
-    STRUM_NOTE("the rest was not captured, so a match past that point would be missed. Raise STRUM_MAX_CAPTURE_SIZE, or make the command less chatty.");
-    strum_log_bytes("expected", expected->data, expected->size, expected->size);
-    return 0;
+  if (matcher->kind == TSPEC_MATCH_CONTAINS) {
+    LOGCIE_ERROR("%s does not contain the expected substring", stream->name);
+  } else if (expected->size != stream->total) {
+    LOGCIE_ERROR("%s mismatch: expected %zu bytes, got %zu", stream->name, expected->size, stream->total);
+  } else {
+    LOGCIE_ERROR("%s mismatch: first difference at byte %zu", stream->name, matcher->diverged_at);
   }
 
-  LOGCIE_ERROR("%s does not contain the expected substring", name);
+  if (matcher->kind == TSPEC_MATCH_EXACT && matcher->diverged && expected->size != stream->total) {
+    STRUM_DETAIL("  first difference at byte %zu", matcher->diverged_at);
+  }
+
   strum_log_bytes("expected", expected->data, expected->size, expected->size);
-  strum_log_bytes("actual  ", capture->data, capture->size, capture->total);
+  strum_log_bytes("actual  ", stream->head, stream->head_size, stream->total);
+  strum_hint_blob_mismatch(expected->data, expected->size, stream->head, stream->total, stream->total <= STRUM_STREAM_HEAD_SIZE);
+
   return 0;
 }
 
@@ -1646,6 +1908,83 @@ static uint8_t strum_validate_assertions(const TspecCommand *cmd, const TspecExe
 // Runner
 // ============================================================================
 
+static Logcie_LogLevel strum_min_level = LOGCIE_LEVEL_INFO;
+
+// NOTE: logcie sinks are process-wide, so this is too. Running files in
+// parallel would need one sink (and one of these) per worker; the buffer
+// itself already lives in the runner, ready for that.
+static StrumReport *strum_active_report = NULL;
+
+// NOTE: stands in for logcie_printf_writer so that capturing a line and
+// printing it are the same code path, formatting included.
+static size_t strum_log_writer(void *user_data, const char *fmt, va_list *va, ...) {
+  assert(fmt);
+
+  va_list args;
+
+  if (va != NULL) {
+    va_copy(args, *va);
+  } else {
+    va_start(args, va);
+  }
+
+  int32_t written = 0;
+
+  if (strum_active_report) {
+    StrumReport *report = strum_active_report;
+    size_t       room   = sizeof(report->data) - report->size;
+
+    written = vsnprintf(report->data + report->size, room, fmt, args);
+
+    if (written < 0) {
+      written = 0;
+    } else if ((size_t)written >= room) {
+      report->size         = sizeof(report->data) - 1;
+      report->overflowed   = 1;
+      report->data[report->size] = '\0';
+      written              = (int32_t)room;
+    } else {
+      report->size += (size_t)written;
+    }
+  } else {
+    assert(user_data);
+    written = vfprintf((FILE *)user_data, fmt, args);
+  }
+
+  va_end(args);
+  return written > 0 ? (size_t)written : 0;
+}
+
+static void strum_report_begin(StrumReport *report) {
+  assert(report);
+
+  report->size       = 0;
+  report->overflowed = 0;
+  report->data[0]    = '\0';
+
+  strum_active_report = report;
+}
+
+static void strum_report_end(void) {
+  strum_active_report = NULL;
+}
+
+static void strum_report_flush(StrumReport *report) {
+  assert(report);
+  assert(!strum_active_report);
+
+  if (report->size > 0) {
+    fwrite(report->data, 1, report->size, stdout);
+  }
+
+  if (report->overflowed) {
+    LOGCIE_WARN("Report buffer full, some detail above was dropped");
+  }
+
+  report->size    = 0;
+  report->data[0] = '\0';
+}
+
 static uint8_t strum_resolve_base_dir(const char *spec_path, char *out, size_t out_cap) {
   LOGCIE_TRACE("strum_resolve_base_dir(\"%s\", %p, %zu)", spec_path, (void *)out, out_cap);
 
@@ -1704,6 +2043,10 @@ static uint8_t strum_finish_command(StrumRunner *runner) {
     return 0;
   }
 
+  if (runner->result.start_failure.stage != STRUM_CHILD_OK) {
+    return 0;
+  }
+
   if (runner->result.timed_out) {
     LOGCIE_ERROR("Command '%s' exceeded its %dms timeout", runner->cmd.name, runner->cmd.timeout_ms);
     STRUM_NOTE("raise :int timeout_ms if the command is simply slow. Commands get /dev/null on stdin, so waiting for input is not the cause.");
@@ -1723,16 +2066,16 @@ static uint8_t strum_flush_command(StrumRunner *runner) {
   }
 
   if (runner->cmd.executable.size == 0) {
-    LOGCIE_FATAL("%s:%u: Command '%s' has no executable", runner->reader.path, runner->reader.line_number, runner->cmd.name);
+    LOGCIE_ERROR("%s:%u: Command '%s' has no executable", runner->reader.path, runner->reader.line_number, runner->cmd.name);
     return 0;
   }
 
   if (runner->test_failed) {
     // NOTE: section 7 -- once a command fails, the rest of its test is skipped.
-    LOGCIE_INFO("  [%zu] command: %s (skipped)", runner->cmd_index, runner->cmd.name);
+    LOGCIE_INFO("[%zu] command: %s (skipped)", runner->cmd_index, runner->cmd.name);
     runner->outcome.commands_skipped++;
   } else {
-    LOGCIE_INFO("  [%zu] command: %s", runner->cmd_index, runner->cmd.name);
+    LOGCIE_INFO("[%zu] command: %s", runner->cmd_index, runner->cmd.name);
     runner->outcome.commands_run++;
 
     if (!strum_finish_command(runner)) {
@@ -1756,13 +2099,20 @@ static void strum_conclude_test(StrumRunner *runner) {
   }
 
   runner->outcome.tests_run++;
+  strum_report_end();
 
   if (runner->test_failed) {
     runner->outcome.tests_failed++;
-    LOGCIE_ERROR("FAIL  %s", runner->test_name);
+    LOGCIE_ERROR("%-*s  fail", (int32_t)STRUM_NAME_COLUMN, runner->test_name);
+    strum_report_flush(&runner->report);
   } else {
     runner->outcome.tests_passed++;
-    LOGCIE_INFO("PASS  %s", runner->test_name);
+    LOGCIE_INFO("%-*s  pass", (int32_t)STRUM_NAME_COLUMN, runner->test_name);
+
+    // NOTE: a passing test's detail is only worth printing when asked for.
+    if (strum_min_level <= LOGCIE_LEVEL_VERBOSE) {
+      strum_report_flush(&runner->report);
+    }
   }
 
   runner->have_test = 0;
@@ -1808,7 +2158,8 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
         runner->test_index++;
 
         strum_copy_name(runner->test_name, sizeof(runner->test_name), rest);
-        LOGCIE_INFO("[%zu] test: %s", runner->test_index, runner->test_name);
+
+        strum_report_begin(&runner->report);
         break;
       }
 
@@ -1842,6 +2193,10 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
         break;
       }
     }
+  }
+
+  if (runner->reader.failed) {
+    return 0;
   }
 
   if (!strum_flush_command(runner)) {
@@ -1881,6 +2236,13 @@ static uint8_t strum_run_file(const char *path, StrumRunner *runner) {
   }
 
   uint8_t ok = strum_run_stream(runner);
+
+  // NOTE: a parse error can land in the middle of a test, with that test's
+  // detail still captured. Printing it is the whole point at that moment.
+  if (strum_active_report) {
+    strum_report_end();
+    strum_report_flush(&runner->report);
+  }
 
   tspec_reader_close(&runner->reader);
   return ok;
@@ -1961,7 +2323,7 @@ static void strum_discover(const char *dir, StrumFileList *list, size_t depth) {
     }
 
     if (strum_has_suffix(child, ".tspec")) {
-      LOGCIE_DEBUG("Discovered '%s'", child);
+      LOGCIE_VERBOSE("Discovered '%s'", child);
       strum_list_push(list, child);
     }
   }
@@ -1982,7 +2344,7 @@ static uint8_t strum_collect_target(const char *target, StrumFileList *list, uin
 
   if (stat(target, &st) != 0) {
     if (!required && errno == ENOENT) {
-      LOGCIE_DEBUG("No '%s' directory here", target);
+      LOGCIE_VERBOSE("No '%s' directory here, so there is nothing to run", target);
       return 1;
     }
 
@@ -2069,7 +2431,24 @@ static void strum_print_summary(const StrumSuite *suite) {
 // constructors, because those build compound literals whose lifetime ends with
 // the enclosing block -- fine at file scope, a dangling pointer if built in an
 // init function. This is also runtime-adjustable, which the constructors are not.
-static Logcie_LogLevel strum_min_level = LOGCIE_LEVEL_INFO;
+// NOTE: a runner's output is usually being read by a pipe (a CI log, or
+// another strum running this one as a test), where escape codes are noise, so
+// colour is off unless stdout is a terminal.
+static uint8_t strum_color = 0;
+
+static uint8_t strum_color_from_name(const char *name) {
+  assert(name);
+
+  if (strcmp(name, "always") == 0) {
+    return 1;
+  }
+
+  if (strcmp(name, "never") == 0) {
+    return 0;
+  }
+
+  return isatty(fileno(stdout)) ? 1 : 0;
+}
 
 static uint8_t strum_log_filter(const void *data, Logcie_Log *log) {
   const Logcie_LogLevel *min_level = (const Logcie_LogLevel *)data;
@@ -2159,10 +2538,20 @@ static size_t strum_log_formatter(Logcie_Writer *writer, void *user_data, Logcie
   char tag[16];
   snprintf(tag, sizeof(tag), "%s:", label);
 
+  const char *dim   = strum_color ? LOGCIE_COLOR_GRAY : "";
+  const char *color = strum_color ? strum_label_color(label, log.level) : "";
+  const char *reset = strum_color ? LOGCIE_COLOR_RESET : "";
+
   size_t written = 0;
 
-  written += writer->write(writer->data, LOGCIE_COLOR_GRAY "[%s]" LOGCIE_COLOR_RESET " ", NULL, module);
-  written += writer->write(writer->data, "%s%-7s" LOGCIE_COLOR_RESET, NULL, strum_label_color(label, log.level), tag);
+  written += writer->write(writer->data, "%s[%s]%s %s%-7s%s", NULL, dim, module, reset, color, tag, reset);
+
+  // NOTE: anything written while a test is being captured is detail belonging
+  // to that test, so it is indented here rather than at every call site.
+  if (strum_active_report) {
+    written += writer->write(writer->data, "    ", NULL);
+  }
+
   written += writer->write(writer->data, log.msg, args);
   written += writer->write(writer->data, "\n", NULL);
 
@@ -2170,9 +2559,9 @@ static size_t strum_log_formatter(Logcie_Writer *writer, void *user_data, Logcie
 }
 
 static Logcie_Sink strum_sink = {
-  .formatter = {strum_log_formatter,  NULL            },
-  .writer    = {logcie_printf_writer, NULL            },
-  .filter    = {strum_log_filter,     &strum_min_level},
+  .formatter = {strum_log_formatter, NULL            },
+  .writer    = {strum_log_writer,    NULL            },
+  .filter    = {strum_log_filter,    &strum_min_level},
 };
 
 static Logcie_LogLevel strum_level_from_name(const char *name) {
@@ -2195,6 +2584,8 @@ static void strum_log_init(void) {
   // NOTE: everything goes to one stream because a test runner's log is its
   // report, and splitting it across stdout/stderr interleaves unpredictably.
   strum_sink.writer.data = stdout;
+  strum_color            = strum_color_from_name("auto");
+
   logcie_add_sink(&strum_sink);
 }
 
@@ -2207,8 +2598,9 @@ int32_t main(int32_t argc, char **argv) {
 
   OptlyFlag flags[] = {
     optly_flag_enum("log-level", 'l', "Minimum log level", optly_enum_values("info", "trace", "debug", "verbose", "info", "warn", "error", "fatal")),
-    optly_flag_bool("verbose", 'v', "Shorthand for --log-level debug", .value.as_bool = false),
+    optly_flag_bool("verbose", 'v', "Shorthand for --log-level verbose", .value.as_bool = false),
     optly_flag_bool("quiet", 'q', "Shorthand for --log-level warn", .value.as_bool = false),
+    optly_flag_enum("color", 'c', "When to colour output", optly_enum_values("auto", "auto", "always", "never")),
     NULL_FLAG,
   };
 
@@ -2240,14 +2632,16 @@ int32_t main(int32_t argc, char **argv) {
   strum_min_level = strum_level_from_name(optly_flag_value_enum(&cmd, "log-level"));
 
   if (optly_flag_value_bool(&cmd, "verbose")) {
-    strum_min_level = LOGCIE_LEVEL_DEBUG;
+    strum_min_level = LOGCIE_LEVEL_VERBOSE;
   }
 
   if (optly_flag_value_bool(&cmd, "quiet")) {
     strum_min_level = LOGCIE_LEVEL_WARN;
   }
 
-  LOGCIE_DEBUG("strum %s starting", STRUM_VERSION);
+  strum_color = strum_color_from_name(optly_flag_value_enum(&cmd, "color"));
+
+  LOGCIE_VERBOSE("strum %s starting", STRUM_VERSION);
 
   StrumFileList    list    = {0};
   OptlyPositional *targets = optly_get_positional(&cmd, "target");
@@ -2287,7 +2681,7 @@ int32_t main(int32_t argc, char **argv) {
   static StrumRunner runner;
 
   for (size_t i = 0; i < list.count; i++) {
-    LOGCIE_INFO("==================== %s ====================", list.paths[i]);
+    LOGCIE_VERBOSE("==================== %s ====================", list.paths[i]);
     suite.files_total++;
 
     if (!strum_run_file(list.paths[i], &runner)) {
