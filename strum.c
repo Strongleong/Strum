@@ -83,9 +83,9 @@
 #define STRUM_STREAM_HEAD_SIZE  8192
 #define STRUM_REPORT_SIZE       65536
 #define STRUM_NAME_COLUMN       52
-#define STRUM_MAX_PATH         512
-#define STRUM_MAX_SPEC_FILES   512
-#define STRUM_MAX_DEPTH        32
+#define STRUM_MAX_PATH          512
+#define STRUM_MAX_SPEC_FILES    512
+#define STRUM_MAX_DEPTH         32
 #define STRUM_MAX_DISPLAY_BYTES 512
 
 #define STRUM_SIDE_EFFECTS_DIRNAME ".side_effects"
@@ -140,8 +140,8 @@ typedef enum TspecAssertionType {
 } TspecAssertionType;
 
 typedef struct TspecFile {
-  char   path[STRUM_MAX_PATH];
-  size_t path_len;
+  char      path[STRUM_MAX_PATH];
+  size_t    path_len;
   // NOTE: only populated for TSPEC_ASSERT_FILE_CONTAINS
   TspecBlob content;
 } TspecFile;
@@ -328,20 +328,20 @@ typedef struct StrumFileList {
 } StrumFileList;
 
 static const TspecDirectiveDef tspec_directives[] = {
-  {"test",                 TSPEC_DIR_TEST            },
-  {"command",              TSPEC_DIR_COMMAND         },
-  {"blob executable",      TSPEC_DIR_EXECUTABLE      },
-  {"blob args",            TSPEC_DIR_ARGS            },
-  {"int timeout_ms",       TSPEC_DIR_TIMEOUT_MS      },
-  {"int return",           TSPEC_DIR_RETURN          },
-  {"blob stdin",           TSPEC_DIR_STDIN           },
-  {"blob stdout",          TSPEC_DIR_STDOUT          },
-  {"blob stderr",          TSPEC_DIR_STDERR          },
-  {"blob stdout_contains", TSPEC_DIR_STDOUT_CONTAINS },
-  {"blob stderr_contains", TSPEC_DIR_STDERR_CONTAINS },
-  {"file_contains",        TSPEC_DIR_FILE_CONTAINS   },
-  {"file_missing",         TSPEC_DIR_FILE_MISSING    },
-  {"file",                 TSPEC_DIR_FILE            },
+  {"test", TSPEC_DIR_TEST},
+  {"command", TSPEC_DIR_COMMAND},
+  {"blob executable", TSPEC_DIR_EXECUTABLE},
+  {"blob args", TSPEC_DIR_ARGS},
+  {"int timeout_ms", TSPEC_DIR_TIMEOUT_MS},
+  {"int return", TSPEC_DIR_RETURN},
+  {"blob stdin", TSPEC_DIR_STDIN},
+  {"blob stdout", TSPEC_DIR_STDOUT},
+  {"blob stderr", TSPEC_DIR_STDERR},
+  {"blob stdout_contains", TSPEC_DIR_STDOUT_CONTAINS},
+  {"blob stderr_contains", TSPEC_DIR_STDERR_CONTAINS},
+  {"file_contains", TSPEC_DIR_FILE_CONTAINS},
+  {"file_missing", TSPEC_DIR_FILE_MISSING},
+  {"file", TSPEC_DIR_FILE},
 };
 
 STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 14);
@@ -543,8 +543,8 @@ static uint8_t tspec_scan_int(const char *s, int32_t *out, const char **end_out)
   assert(s);
   assert(out);
 
-  char *end = NULL;
-  errno     = 0;
+  char *end  = NULL;
+  errno      = 0;
   long value = strtol(s, &end, 10);
 
   if (end == s || errno == ERANGE || value < INT32_MIN || value > INT32_MAX) {
@@ -564,8 +564,8 @@ static uint8_t tspec_scan_size(const char *s, size_t *out, const char **end_out)
   assert(s);
   assert(out);
 
-  char *end = NULL;
-  errno     = 0;
+  char *end  = NULL;
+  errno      = 0;
   long value = strtol(s, &end, 10);
 
   if (end == s || errno == ERANGE || value < 0) {
@@ -993,9 +993,9 @@ static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd,
     case TSPEC_DIR_STDOUT_CONTAINS: return tspec_parse_blob_assertion(reader, cmd, rest, TSPEC_ASSERT_STDOUT_CONTAINS);
     case TSPEC_DIR_STDERR_CONTAINS: return tspec_parse_blob_assertion(reader, cmd, rest, TSPEC_ASSERT_STDERR_CONTAINS);
 
-    case TSPEC_DIR_FILE:          return tspec_parse_file_assertion(reader, cmd, rest, TSPEC_ASSERT_FILE);
-    case TSPEC_DIR_FILE_CONTAINS: return tspec_parse_file_assertion(reader, cmd, rest, TSPEC_ASSERT_FILE_CONTAINS);
-    case TSPEC_DIR_FILE_MISSING:  return tspec_parse_file_assertion(reader, cmd, rest, TSPEC_ASSERT_FILE_MISSING);
+    case TSPEC_DIR_FILE:            return tspec_parse_file_assertion(reader, cmd, rest, TSPEC_ASSERT_FILE);
+    case TSPEC_DIR_FILE_CONTAINS:   return tspec_parse_file_assertion(reader, cmd, rest, TSPEC_ASSERT_FILE_CONTAINS);
+    case TSPEC_DIR_FILE_MISSING:    return tspec_parse_file_assertion(reader, cmd, rest, TSPEC_ASSERT_FILE_MISSING);
 
     case TSPEC_DIR_TEST:
     case TSPEC_DIR_COMMAND:
@@ -1221,7 +1221,7 @@ static uint8_t strum_build_argv(const TspecCommand *cmd, char storage[][TSPEC_MA
   const uint8_t *p   = cmd->args.data;
   const uint8_t *end = cmd->args.data + cmd->args.size;
 
-  size_t argc = 0;
+  size_t argc  = 0;
   argv[argc++] = (char *)cmd->executable.data;
 
   while (p < end) {
@@ -1318,10 +1318,10 @@ static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_d
   assert(base_dir);
   assert(result);
 
-  result->return_code           = 0;
-  result->timed_out             = 0;
-  result->start_failure.stage   = STRUM_CHILD_OK;
-  result->start_failure.error   = 0;
+  result->return_code         = 0;
+  result->timed_out           = 0;
+  result->start_failure.stage = STRUM_CHILD_OK;
+  result->start_failure.error = 0;
 
   strum_stream_init(&result->out, "stdout", cmd, TSPEC_ASSERT_STDOUT, TSPEC_ASSERT_STDOUT_CONTAINS);
   strum_stream_init(&result->err, "stderr", cmd, TSPEC_ASSERT_STDERR, TSPEC_ASSERT_STDERR_CONTAINS);
@@ -1592,11 +1592,31 @@ static size_t strum_escape_bytes(const uint8_t *data, size_t size, char *out, si
     uint8_t byte = data[i];
 
     switch (byte) {
-      case '\n': escape[0] = '\\'; escape[1] = 'n';  len = 2; break;
-      case '\r': escape[0] = '\\'; escape[1] = 'r';  len = 2; break;
-      case '\t': escape[0] = '\\'; escape[1] = 't';  len = 2; break;
-      case '\\': escape[0] = '\\'; escape[1] = '\\'; len = 2; break;
-      case '\'': escape[0] = '\\'; escape[1] = '\''; len = 2; break;
+      case '\n':
+        escape[0] = '\\';
+        escape[1] = 'n';
+        len       = 2;
+        break;
+      case '\r':
+        escape[0] = '\\';
+        escape[1] = 'r';
+        len       = 2;
+        break;
+      case '\t':
+        escape[0] = '\\';
+        escape[1] = 't';
+        len       = 2;
+        break;
+      case '\\':
+        escape[0] = '\\';
+        escape[1] = '\\';
+        len       = 2;
+        break;
+      case '\'':
+        escape[0] = '\\';
+        escape[1] = '\'';
+        len       = 2;
+        break;
 
       default: {
         if (byte < 0x20 || byte == 0x7f) {
@@ -1885,7 +1905,7 @@ static uint8_t strum_validate_assertions(const TspecCommand *cmd, const TspecExe
 
       case TSPEC_ASSERT_FILE:
       case TSPEC_ASSERT_FILE_CONTAINS:
-      case TSPEC_ASSERT_FILE_MISSING: {
+      case TSPEC_ASSERT_FILE_MISSING:  {
         if (!strum_check_file(assertion, base_dir)) {
           return 0;
         }
@@ -1894,7 +1914,7 @@ static uint8_t strum_validate_assertions(const TspecCommand *cmd, const TspecExe
       }
 
       case TspecAssertionType_Count:
-      default: {
+      default:                       {
         LOGCIE_ERROR("Internal error: unknown assertion type %d", assertion->type);
         return 0;
       }
@@ -1939,10 +1959,10 @@ static size_t strum_log_writer(void *user_data, const char *fmt, va_list *va, ..
     if (written < 0) {
       written = 0;
     } else if ((size_t)written >= room) {
-      report->size         = sizeof(report->data) - 1;
-      report->overflowed   = 1;
+      report->size               = sizeof(report->data) - 1;
+      report->overflowed         = 1;
       report->data[report->size] = '\0';
-      written              = (int32_t)room;
+      written                    = (int32_t)room;
     } else {
       report->size += (size_t)written;
     }
@@ -2559,9 +2579,9 @@ static size_t strum_log_formatter(Logcie_Writer *writer, void *user_data, Logcie
 }
 
 static Logcie_Sink strum_sink = {
-  .formatter = {strum_log_formatter, NULL            },
-  .writer    = {strum_log_writer,    NULL            },
-  .filter    = {strum_log_filter,    &strum_min_level},
+  .formatter = {strum_log_formatter, NULL},
+  .writer    = {strum_log_writer, NULL},
+  .filter    = {strum_log_filter, &strum_min_level},
 };
 
 static Logcie_LogLevel strum_level_from_name(const char *name) {
@@ -2569,13 +2589,13 @@ static Logcie_LogLevel strum_level_from_name(const char *name) {
 
   assert(name);
 
-  if (strcmp(name, "trace") == 0)   return LOGCIE_LEVEL_TRACE;
-  if (strcmp(name, "debug") == 0)   return LOGCIE_LEVEL_DEBUG;
+  if (strcmp(name, "trace") == 0) return LOGCIE_LEVEL_TRACE;
+  if (strcmp(name, "debug") == 0) return LOGCIE_LEVEL_DEBUG;
   if (strcmp(name, "verbose") == 0) return LOGCIE_LEVEL_VERBOSE;
-  if (strcmp(name, "info") == 0)    return LOGCIE_LEVEL_INFO;
-  if (strcmp(name, "warn") == 0)    return LOGCIE_LEVEL_WARN;
-  if (strcmp(name, "error") == 0)   return LOGCIE_LEVEL_ERROR;
-  if (strcmp(name, "fatal") == 0)   return LOGCIE_LEVEL_FATAL;
+  if (strcmp(name, "info") == 0) return LOGCIE_LEVEL_INFO;
+  if (strcmp(name, "warn") == 0) return LOGCIE_LEVEL_WARN;
+  if (strcmp(name, "error") == 0) return LOGCIE_LEVEL_ERROR;
+  if (strcmp(name, "fatal") == 0) return LOGCIE_LEVEL_FATAL;
 
   return LOGCIE_LEVEL_INFO;
 }
@@ -2601,6 +2621,7 @@ int32_t main(int32_t argc, char **argv) {
     optly_flag_bool("verbose", 'v', "Shorthand for --log-level verbose", .value.as_bool = false),
     optly_flag_bool("quiet", 'q', "Shorthand for --log-level warn", .value.as_bool = false),
     optly_flag_enum("color", 'c', "When to colour output", optly_enum_values("auto", "auto", "always", "never")),
+    optly_flag_bool("gitignore", 0, "Generate .gitignore entry for .side_effects folder", .value.as_bool = false),
     NULL_FLAG,
   };
 
@@ -2640,6 +2661,11 @@ int32_t main(int32_t argc, char **argv) {
   }
 
   strum_color = strum_color_from_name(optly_flag_value_enum(&cmd, "color"));
+
+  if (optly_flag_value_bool(&cmd, "gitignore")) {
+    printf("**/.side_effects/\n");
+    return 0;
+  }
 
   LOGCIE_VERBOSE("strum %s starting", STRUM_VERSION);
 
