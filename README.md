@@ -57,6 +57,8 @@ is an error.
 | `-q`, `--quiet`     | warnings and errors only                                      |
 | `-l`, `--log-level` | `trace`, `debug`, `verbose`, `info`, `warn`, `error`, `fatal` |
 | `-c`, `--color`     | `auto` (default), `always`, `never`                           |
+| `-n`, `--noescape`  | Do not escpae blob content                                    |
+| `--gitignore`       | Generate .gitignore entry for .side_effects folder                 |
 | `-V`, `--version`   | print the version                                             |
 | `-h`, `--help`      | print usage                                                   |
 
@@ -75,19 +77,9 @@ A passing test is one line. A failing test prints its commands and the
 assertion that failed, indented underneath:
 
 ```
-[STRUM] INFO:  side_effects_is_wiped_before_each_run                 pass
-[STRUM] ERROR: stdout_matches_exactly                                fail
-[STRUM] INFO:      [2] command: greet
-[STRUM] ERROR:     stdout mismatch: expected 2 bytes, got 3
-[STRUM] INFO:        expected (2 bytes): 'hi'
-[STRUM] INFO:        actual   (3 bytes): 'hi\n'
-[STRUM] NOTE:      the bytes match except for a trailing newline the command
-                   produced. The declared size has to include it: use 3 and
-                   leave a blank line after the payload.
+[STRUM] INFO:  filesystem/test.tspec::side_effects_is_wiped_before_each_run   pass
+[STRUM] ERROR: assertions/test.tspec::stdout_matches_exactly                  fail
 ```
-
-`--verbose` prints that detail for passing tests too. Blob contents are shown
-with escapes (`\n`, `\t`, `\xNN`) rather than raw bytes.
 
 `NOTE:` lines are diagnostics for the mistakes that are easy to make and hard
 to see: an off-by-one byte count, a forgotten trailing newline, a directive
@@ -133,8 +125,9 @@ the number to use.
   `.side_effects`, and strum refuses to run them.
 - Commands run with their `.tspec` file's directory as the working directory.
   Paths in assertions are resolved against it.
-- Anything a command generates belongs in `.side_effects/`, which is deleted
-  and recreated before each run. Add it to `.gitignore`.
+- Anything a command generates belongs in .side_effects/, which is deleted
+  and recreated before each run. `strum --gitignore >> .gitignore` adds the
+  right pattern.
 - Commands get `/dev/null` on stdin. `:blob stdin` is reserved by the format
   and rejected.
 - A failing command skips the rest of its own test; later tests still run, and

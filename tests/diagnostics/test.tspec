@@ -83,3 +83,14 @@ fixtures/forgot_newline.tspec.in
 :int return 1
 :blob stdout_contains 6
 'hi\n'
+
+:test noescape_prints_blob_bytes_raw
+:command run
+:blob executable 15
+../../out/strum
+:blob args 43
+--noescape fixtures/forgot_newline.tspec.in
+:int return 1
+:blob stdout_contains 24
+actual   (3 bytes): 'hi
+

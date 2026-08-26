@@ -58,3 +58,32 @@ fixtures/a/first.tspec.in
 :int return 0
 :blob stdout_contains 13
 [STRUM] INFO:
+
+:test gitignore_prints_a_pattern_and_runs_nothing
+:command bare
+:blob executable 15
+../../out/strum
+:blob args 11
+--gitignore
+:int return 0
+:blob stdout 18
+**/.side_effects/
+
+:command ignores_any_target
+:blob executable 15
+../../out/strum
+:blob args 22
+--gitignore fixtures/a
+:int return 0
+:blob stdout 18
+**/.side_effects/
+
+:test the_verdict_line_names_the_file_and_the_test
+:command run
+:blob executable 15
+../../out/strum
+:blob args 25
+fixtures/a/first.tspec.in
+:int return 0
+:blob stdout_contains 23
+a/first.tspec.in::first

@@ -111,6 +111,19 @@
 #define STRUM_EXIT_ERROR        2
 #define STRUM_EXIT_USAGE        3
 
+// NOTE: a plain function with its own data, rather than the logcie_filter_*
+// constructors, because those build compound literals whose lifetime ends with
+// the enclosing block -- fine at file scope, a dangling pointer if built in an
+// init function. This is also runtime-adjustable, which the constructors are not.
+// NOTE: a runner's output is usually being read by a pipe (a CI log, or
+// another strum running this one as a test), where escape codes are noise, so
+// colour is off unless stdout is a terminal.
+static uint8_t strum_color = 0;
+
+// NOTE: With noescape blob printing will be stopped at '\0', but wihtout its
+// it will continue.
+static uint8_t strum_noescape = 0;
+
 // ============================================================================
 // Types
 // ============================================================================
@@ -349,9 +362,6 @@ _Static_assert(
   sizeof(tspec_directives) / sizeof(tspec_directives[0]) == TspecDirectiveId_Count,
   "tspec_directives is missing a row for a directive"
 );
-
-// Oof...
-static uint8_t noescape = 0;
 
 // ============================================================================
 // Common helpers
@@ -1656,7 +1666,7 @@ static void strum_log_bytes(const char *label, const uint8_t *data, size_t size,
   char   escaped[STRUM_MAX_DISPLAY_BYTES * 4 + 1];
   size_t shown = size < STRUM_MAX_DISPLAY_BYTES ? size : STRUM_MAX_DISPLAY_BYTES;
 
-  if (noescape) {
+  if (strum_noescape) {
     memcpy(escaped, data, shown);
     escaped[shown] = '\0';
   } else {
@@ -2475,15 +2485,6 @@ static void strum_print_summary(const StrumSuite *suite) {
 // Logging setup
 // ============================================================================
 
-// NOTE: a plain function with its own data, rather than the logcie_filter_*
-// constructors, because those build compound literals whose lifetime ends with
-// the enclosing block -- fine at file scope, a dangling pointer if built in an
-// init function. This is also runtime-adjustable, which the constructors are not.
-// NOTE: a runner's output is usually being read by a pipe (a CI log, or
-// another strum running this one as a test), where escape codes are noise, so
-// colour is off unless stdout is a terminal.
-static uint8_t strum_color = 0;
-
 static uint8_t strum_color_from_name(const char *name) {
   assert(name);
 
@@ -2690,7 +2691,7 @@ int32_t main(int32_t argc, char **argv) {
   }
 
   if (optly_flag_value_bool(&cmd, "noescape")) {
-    noescape = 1;
+    strum_noescape = 1;
   }
 
   strum_color = strum_color_from_name(optly_flag_value_enum(&cmd, "color"));
