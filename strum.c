@@ -350,6 +350,9 @@ _Static_assert(
   "tspec_directives is missing a row for a directive"
 );
 
+// Oof...
+static uint8_t noescape = 0;
+
 // ============================================================================
 // Common helpers
 // ============================================================================
@@ -1653,7 +1656,12 @@ static void strum_log_bytes(const char *label, const uint8_t *data, size_t size,
   char   escaped[STRUM_MAX_DISPLAY_BYTES * 4 + 1];
   size_t shown = size < STRUM_MAX_DISPLAY_BYTES ? size : STRUM_MAX_DISPLAY_BYTES;
 
-  strum_escape_bytes(data, shown, escaped, sizeof(escaped));
+  if (noescape) {
+    memcpy(escaped, data, shown);
+    escaped[shown] = '\0';
+  } else {
+    strum_escape_bytes(data, shown, escaped, sizeof(escaped));
+  }
 
   if (shown < total) {
     STRUM_DETAIL("  %s (%zu bytes, first %zu shown): '%s'", label, total, shown, escaped);
@@ -1886,15 +1894,6 @@ static uint8_t strum_validate_assertions(const TspecCommand *cmd, const TspecExe
         if (result->return_code != assertion->value.as_int) {
           LOGCIE_ERROR("Expected return code %d but got %d", assertion->value.as_int, result->return_code);
           strum_hint_return_code(result->return_code);
-
-          if (result->out.total > 0) {
-            strum_log_bytes("stdout  ", result->out.head, result->out.head_size, result->out.total);
-          }
-
-          if (result->err.total > 0) {
-            strum_log_bytes("stderr  ", result->err.head, result->err.head_size, result->err.total);
-          }
-
           return 0;
         }
 
@@ -2118,6 +2117,24 @@ static uint8_t strum_flush_command(StrumRunner *runner) {
   return 1;
 }
 
+static const char *strum_last_two_components(const char *path) {
+  assert(path);
+
+  const char *last = strrchr(path, '/');
+
+  if (!last) {
+    return path;
+  }
+
+  for (const char *p = last; p > path; p--) {
+    if (p[-1] == '/') {
+      return p;
+    }
+  }
+
+  return path;
+}
+
 static void strum_conclude_test(StrumRunner *runner) {
   LOGCIE_TRACE("strum_conclude_test(%p)", (void *)runner);
 
@@ -2130,12 +2147,8 @@ static void strum_conclude_test(StrumRunner *runner) {
   runner->outcome.tests_run++;
   strum_report_end();
 
-  char label[STRUM_MAX_PATH + TSPEC_MAX_NAME_SIZE + 2];
-
-  char *first_slash = strchr(runner->reader.path, '/');
-  size_t prefix_len = first_slash - runner->reader.path + 1;
-
-  snprintf(label, sizeof(label), "%s::%s", runner->reader.path + prefix_len, runner->test_name);
+  char label[STRUM_MAX_PATH + TSPEC_MAX_NAME_SIZE + 3];
+  snprintf(label, sizeof(label), "%s::%s", strum_last_two_components(runner->reader.path), runner->test_name);
 
   if (runner->test_failed) {
     runner->outcome.tests_failed++;
@@ -2636,6 +2649,7 @@ int32_t main(int32_t argc, char **argv) {
     optly_flag_bool("verbose", 'v', "Shorthand for --log-level verbose", .value.as_bool = false),
     optly_flag_bool("quiet", 'q', "Shorthand for --log-level warn", .value.as_bool = false),
     optly_flag_enum("color", 'c', "When to colour output", optly_enum_values("auto", "auto", "always", "never")),
+    optly_flag_bool("noescape", 'n', "Do not escape blob content", .value.as_bool = false),
     optly_flag_bool("gitignore", 0, "Generate .gitignore entry for .side_effects folder", .value.as_bool = false),
     NULL_FLAG,
   };
@@ -2673,6 +2687,10 @@ int32_t main(int32_t argc, char **argv) {
 
   if (optly_flag_value_bool(&cmd, "quiet")) {
     strum_min_level = LOGCIE_LEVEL_WARN;
+  }
+
+  if (optly_flag_value_bool(&cmd, "noescape")) {
+    noescape = 1;
   }
 
   strum_color = strum_color_from_name(optly_flag_value_enum(&cmd, "color"));

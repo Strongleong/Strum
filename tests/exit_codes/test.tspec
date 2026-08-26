@@ -5,8 +5,8 @@
 :blob args 25
 fixtures/passing.tspec.in
 :int return 0
-:blob stdout_contains 58
-passes                                                pass
+:blob stdout_contains 33
+fixtures/passing.tspec.in::passes
 :blob stdout_contains 27
 1 total, 1 passed, 0 failed
 :test exit_one_when_a_test_fails
@@ -16,8 +16,8 @@ passes                                                pass
 :blob args 25
 fixtures/failing.tspec.in
 :int return 1
-:blob stdout_contains 58
-fails                                                 fail
+:blob stdout_contains 32
+fixtures/failing.tspec.in::fails
 :blob stdout_contains 18
 0 passed, 1 failed
 :test exit_two_when_a_file_is_malformed
