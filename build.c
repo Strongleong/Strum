@@ -1,7 +1,8 @@
-#include <dirent.h>
+#include <assert.h>
 #include <errno.h>
-#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -10,7 +11,7 @@
 #include <process.h>
 #include <windows.h>
 
-// ERROR from windows clashes with logging macros in optly
+// NOTE: windows.h defines ERROR, which collides with the logging macros.
 #ifdef ERROR
 #undef ERROR
 #endif
@@ -25,266 +26,80 @@
 #define PATH_SEP "/"
 #endif  // _WIN32
 
-#define ARR_LEN(array) ((int)sizeof(array) / (int)sizeof((array)[0]))
-
 #define LOGCIE_MODULE "build"
 #define LOGCIE_IMPLEMENTATION
 #include "./thirdparty/logcie.h"
 
 #define OPTLY_GEN_HELP_FLAG
-#define OPTLY_IMPLEMENTATION
+#define OPTLY_NO_EXIT
 #include "./thirdparty/optly.h"
 
-#define ARR_LEN(array) ((int)sizeof(array) / (int)sizeof((array)[0]))
+#define BUILD_MAX_PATH    4096
+#define BUILD_MAX_ARGV    32
+#define BUILD_MAX_CMDLINE 1024
 
-#define PATH_MAX_LEN 4096
+#define BUILD_EXIT_OK    0
+#define BUILD_EXIT_ERROR 1
+#define BUILD_EXIT_USAGE 2
 
-static OptlyCommand command = {
-  "build",
-  NULL,
-  .flags = optly_flags(
-    optly_flag_bool("debug", 'd', "Compile with debug flags"),
-    optly_flag_bool("pedantic", 'p', "Enable pedantic compilation flags"),
-    optly_flag_bool("silent", 's', "Compile without unnececary output"),
-    optly_flag_string("outdir", 'o', "Set output dir", .value.as_string = "." PATH_SEP "out" PATH_SEP),
-    optly_flag_string("c-compiler", 'c', "Set which C compier to use", .value.as_string = "clang"),
-    optly_flag_string("cpp-compiler", 'x', "Set which C++ compier to use", .value.as_string = "clang++"),
-    optly_flag_bool("dry-run", 'r', "Do not compile but show compile commands")
-  ),
+typedef struct BuildTarget {
+  const char *source;
+  const char *output;
+} BuildTarget;
+
+typedef struct BuildOptions {
+  const char *compiler;
+  const char *outdir;
+
+  uint8_t debug;
+  uint8_t pedantic;
+  uint8_t dry_run;
+} BuildOptions;
+
+static const BuildTarget build_targets[] = {
+  {"./strum.c", "strum"},
+  {"./build.c", "build"},
 };
 
-static Logcie_LogLevel stdout_sink_log_level = LOGCIE_LEVEL_INFO;
+// NOTE: the runner is the first target, so --run knows what to start without
+// a second list to keep in sync.
+#define BUILD_RUN_TARGET build_targets[0]
 
-uint8_t stdout_sink_filter(const void *data, Logcie_Log *log) {
-  (void)data;
-  if (strcmp(log->module, "build") != 0) {
-    return false;
+static Logcie_LogLevel build_min_level = LOGCIE_LEVEL_INFO;
+
+static uint8_t build_log_filter(const void *data, Logcie_Log *log) {
+  const Logcie_LogLevel *min_level = (const Logcie_LogLevel *)data;
+
+  if (!log->module || log->level < *min_level) {
+    return 0;
   }
 
-  return logcie_filter_level_min_fn((void *)stdout_sink_log_level, log);
+  return strcmp(log->module, LOGCIE_MODULE) == 0 || strcmp(log->module, "optly") == 0;
 }
 
-static Logcie_Sink stdout_sink = {
-  .formatter = {logcie_printf_formatter, LOGCIE_COLOR_GRAY "[$M]$r $c$L$r:$<6$m"},
-  .writer    = {logcie_printf_writer, NULL},
-  .filter    = {stdout_sink_filter, NULL}
+static Logcie_Sink build_sink = {
+  .formatter = {logcie_printf_formatter, (void *)(LOGCIE_COLOR_GRAY "[$M]$r $c$L$r:$<6$m")},
+  .writer    = {logcie_printf_writer,    NULL                                             },
+  .filter    = {build_log_filter,        &build_min_level                                 },
 };
 
-static Logcie_Sink optly_sink = {
-  .formatter = {logcie_printf_formatter, LOGCIE_COLOR_GRAY "[$M]$r $c$L$r:$<6$m"},
-  .writer    = {logcie_printf_writer, NULL},
-  .filter    = logcie_filter_and(
-    logcie_filter_module_eq("optly"),
-    logcie_filter_level_min(LOGCIE_LEVEL_INFO)
-  )
-};
-
-void setup_logcie(void) {
-  stdout_sink.writer.data = stdout;
-  optly_sink.writer.data  = stdout;
-
-  logcie_add_sink(&stdout_sink);
-  logcie_add_sink(&optly_sink);
-
-  LOGCIE_INFO("Build system started...");
+static void build_log_init(void) {
+  build_sink.writer.data = stdout;
+  logcie_add_sink(&build_sink);
 }
 
-typedef struct {
-  char  path[PATH_MAX_LEN];
-  char *name;
-} WalkEntry;
+static size_t build_cmd_to_string(char *const argv[], char *out, size_t out_cap) {
+  assert(argv);
+  assert(out);
+  assert(out_cap > 0);
 
-static bool walk_dir(const char *dir, bool (*cb)(const WalkEntry *entry, void *user), void *user) {
-#ifdef __WIN32
-  WIN32_FIND_DATA fd;
-  HANDLE          hFind;
-  char            search[PATH_MAX_LEN];
-  snprintf(search, sizeof(search), "%s\\*", dir);
-
-  hFind = FindFirstFile(search, &fd);
-  if (hFind == INVALID_HANDLE_VALUE) {
-    return false;
-  }
-
-  do {
-    if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) {
-      continue;
-    }
-
-    WalkEntry entry;
-    snprintf(entry.path, sizeof(entry.path), "%s\\%s", dir, fd.cFileName);
-    entry.name = entry.path + strlen(dir) + 1;  // skip the dir part + '\'
-
-    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-      if (!walk_dir(entry.path, cb, user)) {
-        FindClose(hFind);
-        return false;
-      }
-    } else {
-      if (!cb(&entry, user)) {
-        FindClose(hFind);
-        return false;
-      }
-    }
-  } while (FindNextFile(hFind, &fd));
-
-  FindClose(hFind);
-  return true;
-#else
-  DIR *d = opendir(dir);
-
-  if (!d) {
-    return false;
-  }
-
-  struct dirent *e;
-
-  while ((e = readdir(d)) != NULL) {
-    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) {
-      continue;
-    }
-
-    WalkEntry entry;
-    snprintf(entry.path, sizeof(entry.path), "%s/%s", dir, e->d_name);
-    entry.name = entry.path + strlen(dir) + 1;
-
-    struct stat st;
-    if (stat(entry.path, &st) == -1) {
-      continue;
-    }
-
-    if (S_ISDIR(st.st_mode) && !walk_dir(entry.path, cb, user)) {
-      closedir(d);
-      return false;
-    } else if (!cb(&entry, user)) {
-      closedir(d);
-      return false;
-    }
-  }
-  closedir(d);
-  return true;
-#endif
-}
-
-#define UNUSED(value) (void)(value)
-#define TODO(message)                                                  \
-  do {                                                                 \
-    fprintf(stderr, "%s:%d: TODO: %s\n", __FILE__, __LINE__, message); \
-    abort();                                                           \
-  } while (0)
-
-#define UNREACHABLE(message)                                                  \
-  do {                                                                        \
-    fprintf(stderr, "%s:%d: UNREACHABLE: %s\n", __FILE__, __LINE__, message); \
-    abort();                                                                  \
-  } while (0)
-
-pid_t start_process(char *const argv[]) {
-#ifdef _WIN32
-  intptr_t result = _spawnvp(_P_NOWAIT, argv[0], (const char *const *)argv);
-
-  if (result == -1) {
-    fprintf(stderr, "Failed to spawn process %s: %s\n", argv[0], strerror(errno));
-  }
-
-  return result;
-#else
-  pid_t cpid = fork();
-
-  if (cpid < 0) {
-    fprintf(stderr, "Could not fork child proces: %s\n", strerror(errno));
-    return -1;
-  }
-
-  if (cpid > 0) {
-    return cpid;
-  }
-
-  if (execvp(argv[0], argv) < 0) {
-    fprintf(stderr, "Could not exec child process for %s: %s\n", argv[0], strerror(errno));
-    exit(1);
-  }
-
-  UNREACHABLE("run_cmd");
-#endif
-  return -1;
-}
-
-bool wait_cmd(intptr_t pid) {
-  if (pid == -1) return false;
-
-#ifdef _WIN32
-  HANDLE hProcess = (HANDLE)pid;
-  DWORD  result   = WaitForSingleObject(hProcess, INFINITE);
-
-  if (result == WAIT_FAILED) {
-    LOGCIE_ERROR("Could not wait on child process");
-    return false;
-  }
-
-  DWORD exit_status;
-
-  if (!GetExitCodeProcess(hProcess, &exit_status)) {
-    LOGCIE_ERROR("Could not get process exit code");
-    return false;
-  }
-
-  if (exit_status != 0) {
-    LOGCIE_ERROR("Command exited with exit code %lu", exit_status);
-    return false;
-  }
-
-  CloseHandle(hProcess);
-#else
-  while (true) {
-    int wstatus = 0;
-
-    if (waitpid(pid, &wstatus, 0) < 0) {
-      LOGCIE_ERROR("Could not wait on command (pid: %ld) :%s", pid, strerror(errno));
-    }
-
-    if (WIFEXITED(wstatus)) {
-      int exit_code = WEXITSTATUS(wstatus);
-
-      if (exit_code != 0) {
-        LOGCIE_ERROR("Command exited with exit code %d", exit_code);
-        return false;
-      }
-
-      break;
-    }
-
-    if (WIFSIGNALED(wstatus)) {
-      LOGCIE_ERROR("Command process was terminated by signal %d", WTERMSIG(wstatus));
-      return false;
-    }
-  }
-#endif
-
-  return true;
-}
-
-bool run_cmd(char *const argv[]) {
-  return wait_cmd(start_process(argv));
-}
-
-int dir_exists(const char *path) {
-#ifdef _WIN32
-  DWORD attr = GetFileAttributesA(path);
-  return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY));
-#else
-  struct stat st;
-  return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
-#endif
-}
-
-size_t cmd_to_string(char **cmd, char *str, size_t cap) {
   size_t len = 0;
+  out[0]     = '\0';
 
-  for (char **c = cmd; *c; c++) {
-    int written = snprintf(str + len, cap - len, "%s ", *c);
+  for (char *const *arg = argv; *arg; arg++) {
+    int32_t written = snprintf(out + len, out_cap - len, len > 0 ? " %s" : "%s", *arg);
 
-    if (written < 0 || (size_t)written >= cap - len) {
+    if (written < 0 || (size_t)written >= out_cap - len) {
       break;
     }
 
@@ -294,105 +109,267 @@ size_t cmd_to_string(char **cmd, char *str, size_t cap) {
   return len;
 }
 
-static char outdir[PATH_MAX_LEN] = {0};
+// NOTE: returns the child's exit code, or -1 if it could not be started or was
+// killed. Callers only ever need "did this succeed", but --run has to hand the
+// runner's own exit code back to whoever invoked the build.
+static int32_t build_run_command(char *const argv[]) {
+  assert(argv);
+  assert(argv[0]);
 
-bool visit_file(const WalkEntry *entry, void *user) {
-  if (user && strcmp(entry->name, user) != 0) {
-    return true;
+  // NOTE: the child writes to the same stdout. Without this its output can
+  // overtake anything this process has buffered but not yet written.
+  fflush(stdout);
+  fflush(stderr);
+
+#ifdef _WIN32
+  intptr_t handle = _spawnvp(_P_NOWAIT, argv[0], (const char *const *)argv);
+
+  if (handle == -1) {
+    LOGCIE_ERROR("Could not start '%s': %s", argv[0], strerror(errno));
+    return -1;
   }
 
-  LOGCIE_VERBOSE("Compiling file %s", entry->name);
+  DWORD status = 0;
 
-  char *ext = strrchr(entry->name, '.');
-
-  if (!ext) {
-    return true;
+  if (WaitForSingleObject((HANDLE)handle, INFINITE) == WAIT_FAILED || !GetExitCodeProcess((HANDLE)handle, &status)) {
+    LOGCIE_ERROR("Could not wait for '%s'", argv[0]);
+    CloseHandle((HANDLE)handle);
+    return -1;
   }
 
-  size_t out_len = strlen(entry->name) + strlen(outdir) - strlen(ext) + 1;
-  char   out[out_len];
-  size_t in_len = strlen(entry->path) + 1;
-  char   in[in_len];
+  CloseHandle((HANDLE)handle);
+  return (int32_t)status;
+#else
+  pid_t pid = fork();
 
-  bool cpp = strcmp(ext, ".cpp") == 0;
-
-  if (!cpp && strcmp(ext, ".c") != 0) {
-    return true;
+  if (pid == -1) {
+    LOGCIE_ERROR("Could not fork for '%s': %s", argv[0], strerror(errno));
+    return -1;
   }
 
-  char *cmd[32] = {0};
-  int   i       = 0;
-
-  cmd[i++] = cpp ? optly_flag_value_string(&command, "cpp-compiler")
-                 : optly_flag_value_string(&command, "c-compiler");
-  cmd[i++] = "-Wall";
-  cmd[i++] = "-Wextra";
-  cmd[i++] = cpp ? "-std=c++11" : "-std=c99";
-
-  if (optly_flag_value_bool(&command, "pedantic")) {
-    cmd[i++] = "-pedantic";
-    cmd[i++] = "-DLOGCIE_PEDANTIC";
+  if (pid == 0) {
+    execvp(argv[0], argv);
+    fprintf(stderr, "Could not execute '%s': %s\n", argv[0], strerror(errno));
+    _exit(127);
   }
 
-  if (optly_flag_value_bool(&command, "debug")) {
-    cmd[i++] = "-ggdb";
-#ifndef _WIN32
-    cmd[i++] = "-fsanitize=address";
-#endif
-    cmd[i++] = "-fno-omit-frame-pointer";
-    cmd[i++] = "-Og";
-  } else {
-    cmd[i++] = "-O3";
-  }
+  int32_t status = 0;
 
-  cmd[i++] = "-I.";
-  cmd[i++] = in;
-  cmd[i++] = "-o";
-  cmd[i++] = out;
-  cmd[i++] = NULL;
+  for (;;) {
+    if (waitpid(pid, &status, 0) == -1) {
+      if (errno == EINTR) {
+        continue;
+      }
 
-  snprintf(out, out_len, "%s%.*s", outdir, (int)(ext - entry->name), entry->name);
-  snprintf(in, in_len, "%s", entry->path);
+      LOGCIE_ERROR("Could not wait for '%s': %s", argv[0], strerror(errno));
+      return -1;
+    }
 
-  char buf[256] = {0};
-  cmd_to_string(cmd, buf, sizeof(buf));
-  LOGCIE_INFO("%s", buf);
+    if (WIFEXITED(status)) {
+      return WEXITSTATUS(status);
+    }
 
-  if (!optly_flag_value_bool(&command, "dry-run")) {
-    if (!run_cmd(cmd)) {
-      return false;
+    if (WIFSIGNALED(status)) {
+      LOGCIE_ERROR("'%s' was killed by signal %d", argv[0], WTERMSIG(status));
+      return -1;
     }
   }
-
-  return true;
+#endif
 }
 
-int main(int argc, char *argv[]) {
-  setup_logcie();
-  optly_parse_args(argc, argv, &command);
+static uint8_t build_ensure_outdir(const char *outdir) {
+  assert(outdir);
 
-  if (optly_flag_value_bool(&command, "silent")) {
-    stdout_sink_log_level = LOGCIE_LEVEL_WARN;
+  struct stat st;
+
+  if (stat(outdir, &st) == 0) {
+    if (S_ISDIR(st.st_mode)) {
+      return 1;
+    }
+
+    LOGCIE_ERROR("'%s' exists but is not a directory", outdir);
+    return 0;
   }
 
-  snprintf(outdir, sizeof(outdir), "%s", optly_flag_value_string(&command, "outdir"));
+  LOGCIE_VERBOSE("Creating output directory '%s'", outdir);
+
+  if (mkdir(outdir, 0755) == -1) {
+    LOGCIE_ERROR("Could not create '%s': %s", outdir, strerror(errno));
+    return 0;
+  }
+
+  return 1;
+}
+
+static uint8_t build_target(const BuildTarget *target, const BuildOptions *options) {
+  assert(target);
+  assert(options);
+
+  char output[BUILD_MAX_PATH];
+
+  if ((size_t)snprintf(output, sizeof(output), "%s%s", options->outdir, target->output) >= sizeof(output)) {
+    LOGCIE_ERROR("Output path for '%s' is too long", target->source);
+    return 0;
+  }
+
+  char   *argv[BUILD_MAX_ARGV];
+  size_t  argc = 0;
+
+  argv[argc++] = (char *)options->compiler;
+  argv[argc++] = "-Wall";
+  argv[argc++] = "-Wextra";
+  argv[argc++] = "-std=c11";
+
+  if (options->pedantic) {
+    argv[argc++] = "-pedantic";
+    argv[argc++] = "-DLOGCIE_PEDANTIC";
+  }
+
+  if (options->debug) {
+    argv[argc++] = "-ggdb";
+#ifndef _WIN32
+    argv[argc++] = "-fsanitize=address";
+#endif
+    argv[argc++] = "-fno-omit-frame-pointer";
+    argv[argc++] = "-Og";
+  } else {
+    argv[argc++] = "-O3";
+  }
+
+  argv[argc++] = "-I.";
+  argv[argc++] = (char *)target->source;
+  argv[argc++] = "-o";
+  argv[argc++] = output;
+  argv[argc]   = NULL;
+
+  assert(argc < BUILD_MAX_ARGV);
+
+  char line[BUILD_MAX_CMDLINE];
+  build_cmd_to_string(argv, line, sizeof(line));
+  LOGCIE_INFO("%s", line);
+
+  if (options->dry_run) {
+    return 1;
+  }
+
+  return build_run_command(argv) == 0;
+}
+
+// ============================================================================
+// Entry point
+// ============================================================================
+
+int32_t main(int32_t argc, char **argv) {
+  build_log_init();
+
+  OptlyFlag flags[] = {
+    optly_flag_bool("debug", 'd', "Compile with debug flags", .value.as_bool = false),
+    optly_flag_bool("pedantic", 'p', "Enable pedantic compilation flags", .value.as_bool = false),
+    optly_flag_bool("silent", 's', "Only report warnings and errors", .value.as_bool = false),
+    optly_flag_bool("dry-run", 'n', "Show the compile commands without running them", .value.as_bool = false),
+    optly_flag_bool("run", 'r', "Run the built runner afterwards", .value.as_bool = false),
+    optly_flag_string("outdir", 'o', "Where to put the binaries", .value.as_string = "." PATH_SEP "out" PATH_SEP),
+    optly_flag_string("compiler", 'c', "C compiler to use", .value.as_string = "clang"),
+    NULL_FLAG,
+  };
+
+  OptlyPositional positionals[] = {
+    optly_positional("args", "Arguments forwarded to the runner by --run", .min = 0, .max = 0),
+    NULL_POSITIONAL,
+  };
+
+  OptlyCommand command = {
+    .name        = "build",
+    .description = "build -- compile strum",
+    .flags       = flags,
+    .commands    = NULL,
+    .positionals = positionals,
+  };
+
+  OptlyErrors errs = optly_parse_args(argc, argv, &command);
+
+  if (optly_errors_count(&errs) > 0) {
+    for (size_t i = 0; i < optly_errors_count(&errs); i++) {
+      OptlyError err = optly_errors_at(&errs, i);
+      LOGCIE_ERROR("%s%s%s", optly_error_message(err.kind), err.arg ? ": " : "", err.arg ? err.arg : "");
+    }
+
+    optly_usage(&command);
+    return BUILD_EXIT_USAGE;
+  }
+
+  if (optly_flag_value_bool(&command, "silent")) {
+    build_min_level = LOGCIE_LEVEL_WARN;
+  }
+
+  char outdir[BUILD_MAX_PATH];
+
+  if ((size_t)snprintf(outdir, sizeof(outdir), "%s", optly_flag_value_string(&command, "outdir")) >= sizeof(outdir)) {
+    LOGCIE_ERROR("Output directory path is too long");
+    return BUILD_EXIT_ERROR;
+  }
+
   size_t outdir_len = strlen(outdir);
 
-  if (outdir_len > 0 && outdir[outdir_len - 1] != PATH_SEP[0]) {
+  if (outdir_len > 0 && outdir[outdir_len - 1] != PATH_SEP[0] && outdir_len + 1 < sizeof(outdir)) {
     outdir[outdir_len++] = PATH_SEP[0];
     outdir[outdir_len]   = '\0';
   }
 
-  if (!dir_exists(outdir)) {
-    LOGCIE_WARN("Output direcotry does not exist. Creating...");
+  BuildOptions options = {
+    .compiler = optly_flag_value_string(&command, "compiler"),
+    .outdir   = outdir,
+    .debug    = optly_flag_value_bool(&command, "debug") ? 1 : 0,
+    .pedantic = optly_flag_value_bool(&command, "pedantic") ? 1 : 0,
+    .dry_run  = optly_flag_value_bool(&command, "dry-run") ? 1 : 0,
+  };
 
-    if (mkdir(outdir, 0755) == -1) {
-      LOGCIE_FATAL("Can not create output directory %s: %s", outdir, strerror(errno));
-      return 1;
+  if (!options.dry_run && !build_ensure_outdir(outdir)) {
+    return BUILD_EXIT_ERROR;
+  }
+
+  for (size_t i = 0; i < sizeof(build_targets) / sizeof(build_targets[0]); i++) {
+    if (!build_target(&build_targets[i], &options)) {
+      LOGCIE_ERROR("Build failed on '%s'", build_targets[i].source);
+      return BUILD_EXIT_ERROR;
     }
   }
 
-  bool is_all_ok = true;
-  is_all_ok = walk_dir(".", visit_file, NULL) && is_all_ok;
-  return is_all_ok ? 0 : 1;
+  if (!optly_flag_value_bool(&command, "run") || options.dry_run) {
+    return BUILD_EXIT_OK;
+  }
+
+  char runner[BUILD_MAX_PATH];
+
+  if ((size_t)snprintf(runner, sizeof(runner), "%s%s", outdir, BUILD_RUN_TARGET.output) >= sizeof(runner)) {
+    LOGCIE_ERROR("Runner path is too long");
+    return BUILD_EXIT_ERROR;
+  }
+
+  char            *run_argv[BUILD_MAX_ARGV];
+  size_t           run_argc = 0;
+  OptlyPositional *forwarded = optly_get_positional(&command, "args");
+
+  run_argv[run_argc++] = runner;
+
+  // NOTE: anything positional goes straight to the runner, so `./build -r
+  // tests/parser` narrows the run without the build system knowing what a
+  // target is.
+  if (forwarded) {
+    for (size_t i = 0; i < forwarded->count && run_argc + 1 < BUILD_MAX_ARGV; i++) {
+      run_argv[run_argc++] = forwarded->values[i];
+    }
+  }
+
+  run_argv[run_argc] = NULL;
+
+  char line[BUILD_MAX_CMDLINE];
+  build_cmd_to_string(run_argv, line, sizeof(line));
+  LOGCIE_INFO("%s", line);
+
+  int32_t code = build_run_command(run_argv);
+
+  // NOTE: the runner's exit code is the build's exit code under --run, so a
+  // failing test suite fails the command that started it.
+  return code < 0 ? BUILD_EXIT_ERROR : code;
 }
