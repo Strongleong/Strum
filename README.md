@@ -178,6 +178,17 @@ command is held in memory at a time. Command output is unbounded too: it is
 matched as it arrives rather than buffered, so a command may print gigabytes
 and still be compared byte for byte.
 
+## Roadmap
+
+Future:
+  - v1.3.0: Record mode
+  - v1.2.0: Paralel tpsec execution
+  - v1.1.0: Windows support
+
+Completed:
+  - v1.0.0: First release
+    - Can run and evaluate .tspec files
+
 ## Credits
 
 Heavily inspired by [Porth](https://gitlab.com/tsoding/porth) by Alexey
