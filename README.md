@@ -33,8 +33,8 @@ Positional arguments are forwarded to the runner under `--run`, and the
 runner's exit code becomes the build's exit code:
 
 ```sh
-./out/build -d -r                 # build, then run the whole suite
-./out/build -r tests/parser       # build, then run one directory
+./build -d -r                 # build, then run the whole suite
+./build -r tests/parser       # build, then run one directory
 ```
 
 `strum.c` needs C11 for `_Static_assert`. Clang and GCC accept it under
@@ -147,7 +147,7 @@ the number to use.
 `tests/` is strum's own suite, written in `.tspec` and run by strum:
 
 ```sh
-./out/build -r
+./build -r
 ```
 
 Each directory covers one area — `parser`, `streaming`, `diagnostics`,
