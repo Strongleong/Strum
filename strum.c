@@ -1886,6 +1886,15 @@ static uint8_t strum_validate_assertions(const TspecCommand *cmd, const TspecExe
         if (result->return_code != assertion->value.as_int) {
           LOGCIE_ERROR("Expected return code %d but got %d", assertion->value.as_int, result->return_code);
           strum_hint_return_code(result->return_code);
+
+          if (result->out.total > 0) {
+            strum_log_bytes("stdout  ", result->out.head, result->out.head_size, result->out.total);
+          }
+
+          if (result->err.total > 0) {
+            strum_log_bytes("stderr  ", result->err.head, result->err.head_size, result->err.total);
+          }
+
           return 0;
         }
 
@@ -2121,15 +2130,21 @@ static void strum_conclude_test(StrumRunner *runner) {
   runner->outcome.tests_run++;
   strum_report_end();
 
+  char label[STRUM_MAX_PATH + TSPEC_MAX_NAME_SIZE + 2];
+
+  char *first_slash = strchr(runner->reader.path, '/');
+  size_t prefix_len = first_slash - runner->reader.path + 1;
+
+  snprintf(label, sizeof(label), "%s::%s", runner->reader.path + prefix_len, runner->test_name);
+
   if (runner->test_failed) {
     runner->outcome.tests_failed++;
-    LOGCIE_ERROR("%-*s  fail", (int32_t)STRUM_NAME_COLUMN, runner->test_name);
+    LOGCIE_ERROR("%-*s  fail", (int32_t)STRUM_NAME_COLUMN, label);
     strum_report_flush(&runner->report);
   } else {
     runner->outcome.tests_passed++;
-    LOGCIE_INFO("%-*s  pass", (int32_t)STRUM_NAME_COLUMN, runner->test_name);
+    LOGCIE_INFO("%-*s  pass", (int32_t)STRUM_NAME_COLUMN, label);
 
-    // NOTE: a passing test's detail is only worth printing when asked for.
     if (strum_min_level <= LOGCIE_LEVEL_VERBOSE) {
       strum_report_flush(&runner->report);
     }
