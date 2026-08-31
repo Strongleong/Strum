@@ -8,17 +8,35 @@ on:
     paths:
       - '**/*.c'
       - '**/*.h'
+      - '**/*.tspec'
+      - '.github/workflows/ci.yml'
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    name: Build and test (ubuntu-latest)
 
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and test (ubuntu-latest)
+        run: |
+          cc build.c -o build
+          ./build -r
+
+  windows:
+    runs-on: windows-latest
+    name: Build and tests (windows-mingw)
+
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
       - name: Build and test
         run: |
-          cc build.c -o build
-          ./build -r
-
+          set -x
+          gcc build.c -o build.exe
+          ./build.exe -r
