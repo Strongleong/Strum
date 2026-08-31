@@ -1301,6 +1301,93 @@ static uint8_t strum_build_argv(const TspecCommand *cmd, char storage[][TSPEC_MA
   return 1;
 }
 
+#ifdef _WIN32
+// Windows has no API that takes an argument vector. CreateProcess takes a
+// single string and the child splits it again, so the vector strum built has
+// to be written back out in a form that splits into the same elements.
+//
+// The tspec escape is not the Windows one. A literal quote is written "" in an
+// args field and strum_build_argv has already turned it back into a bare ",
+// so it goes out as \" here. A backslash run immediately before a quote is
+// doubled for the same reason: without that, the backslash would escape the
+// quote instead of standing for itself.
+//
+// _spawnv is not usable for this. It joins the vector with spaces and quotes
+// nothing, so any argument containing a space silently becomes two.
+static uint8_t strum_build_command_line(char *const argv[], char *out, size_t cap) {
+  size_t len = 0;
+
+#define PUT(ch)             \
+  do {                      \
+    if (len + 1 >= cap) {   \
+      return 0;             \
+    }                       \
+    out[len++] = (char)(ch); \
+  } while (0)
+
+  for (size_t i = 0; argv[i]; i++) {
+    if (i > 0) {
+      PUT(' ');
+    }
+
+    const char *arg = argv[i];
+
+    // An argument only needs quoting if it would otherwise split, or if it
+    // would vanish. Everything else goes out as written, which keeps the
+    // common command line readable in a log.
+    uint8_t quote = (arg[0] == '\0' || strpbrk(arg, " \t\"") != NULL);
+
+    if (quote) {
+      PUT('"');
+    }
+
+    size_t slashes = 0;
+
+    for (const char *p = arg; *p; p++) {
+      if (*p == '\\') {
+        slashes++;
+        PUT('\\');
+        continue;
+      }
+
+      if (*p == '"') {
+        // The run of backslashes before a quote would escape it, so each one
+        // is doubled and the quote itself is escaped.
+        for (size_t n = 0; n < slashes; n++) {
+          PUT('\\');
+        }
+
+        PUT('\\');
+        PUT('"');
+        slashes = 0;
+        continue;
+      }
+
+      slashes = 0;
+      PUT(*p);
+    }
+
+    if (quote) {
+      // A trailing backslash run would escape the closing quote.
+      for (size_t n = 0; n < slashes; n++) {
+        PUT('\\');
+      }
+
+      PUT('"');
+    }
+  }
+
+  if (len >= cap) {
+    return 0;
+  }
+
+  out[len] = '\0';
+  return 1;
+
+#undef PUT
+}
+#endif  // _WIN32
+
 // NOTE: runs in the forked child, between fork and exec. write() is
 // async-signal-safe; logging from here is not, which is why the parent does
 // the reporting.
