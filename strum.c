@@ -30,7 +30,6 @@
 #define _XOPEN_SOURCE   700
 
 #include <assert.h>
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -43,10 +42,14 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifndef _WIN32
+#include <dirent.h>
 // --
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#endif
 
 #define LOGCIE_MODULE "STRUM"
 #define LOGCIE_IMPLEMENTATION
