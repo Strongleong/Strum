@@ -120,7 +120,7 @@ static const char *const build_log_levels[] = {
 static void build_log(BuildLogLevel level, const char *format, ...) {
   FILE *stream = level >= BUILD_LOG_WARN ? stderr : stdout;
 
-  fprintf(stream, "\x1b[90;20m[BUILD]\x1b[0m %-18s", build_log_levels[level]);
+  fprintf(stream, "\x1b[90;20m[BUILD]\x1b[0m %-21s", build_log_levels[level]);
 
   va_list args;
   va_start(args, format);
@@ -915,6 +915,18 @@ static OptlyErrors optly_parse_args(int argc, char *argv[], OptlyCommand *main_c
       break;
     }
 
+    if (positional_only) {
+      optly_push_positional(current_cmd, arg);
+      SHIFT_ARG(argv, argc);
+      continue;
+    }
+
+    if (strcmp(arg, "--") == 0) {
+      positional_only = true;
+      SHIFT_ARG(argv, argc);
+      continue;
+    }
+
 #ifdef OPTLY_GEN_HELP_FLAG
     if (optly_is_help_flag(arg)) {
       optly_usage(current_cmd);
@@ -928,18 +940,6 @@ static OptlyErrors optly_parse_args(int argc, char *argv[], OptlyCommand *main_c
       exit(0);
     }
 #endif
-
-    if (positional_only) {
-      optly_push_positional(current_cmd, arg);
-      SHIFT_ARG(argv, argc);
-      continue;
-    }
-
-    if (strcmp(arg, "--") == 0) {
-      positional_only = true;
-      SHIFT_ARG(argv, argc);
-      continue;
-    }
 
     if (arg[0] == '-') {
       if (current_cmd->flags) {
@@ -2103,8 +2103,12 @@ static OptlyCommand command = optly_command(
     optly_flag_string("outdir", .shortname = 'o', .description = "Set output directory", .value.as_string = BUILD_DEFAULT_OUTDIR),
     optly_flag_string("c-compiler", .shortname = 'c', .description = "Set C compiler", .value.as_string = BUILD_DEFAULT_CC),
     optly_flag_string("cpp-compiler", .shortname = 'x', .description = "Set C++ compiler", .value.as_string = BUILD_DEFAULT_CXX),
-    optly_flag_bool("dry-run", .shortname = 'r', .description = "Show commands without running them"),
+    optly_flag_bool("dry-run", .shortname = 'n', .description = "Show commands without running them"),
+    optly_flag_bool("run", .shortname = 'r', .description = "Run `out/strum` after a successful build"),
     optly_flag_bool("thread-sanitizer", .shortname = 't', .description = "Use thread sanitizer instead of address sanitizer")
+  ),
+  .positionals = optly_positionals(
+    optly_positional("run-args", "Arguments for strum if --run is specified")
   ),
   .commands = optly_commands(
     optly_command(
@@ -2195,10 +2199,32 @@ int main(int argc, char **argv) {
     return 3;
   }
 
-  /* CHANGEME: add project-specific steps after a successful build. */
-
   if (!options.silent) {
     LOG_INFO("Build completed (%lu target%s) in %.2fs", (unsigned long)built_count, built_count == 1 ? "" : "s", timer_now() - started);
+  }
+
+  if (optly_flag_value_bool(&command, "run")) {
+    char path[BUILD_PATH_MAX] = {0};
+
+    if (!path_join(path, BUILD_PATH_MAX, options.outdir, "strum")) {
+      LOG_FATAL("strum executable path is too long");
+      goto failed;
+    }
+
+    OptlyPositional *run_args = optly_get_positional(&command, "run-args");
+
+    size_t args_len = run_args->count + 2;
+    char *args[args_len];
+    args[0] = path;
+
+    for (size_t i = 0; i < run_args->count; i++) {
+      args[1 + i] = run_args->values[i];
+    }
+
+    args[args_len - 1] = NULL;
+
+    LOG_VERBOSE("Starting %s...", path);
+    run_command(args, options.silent, options.dry_run);
   }
 
   return 0;
