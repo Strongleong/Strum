@@ -10,6 +10,8 @@ filesystem side effects.
 
 ## Build
 
+Logcie uses build system [build.c](https://github.com/Strongleong/build.c)
+
 ```sh
 # once
 cc build.c -o build
