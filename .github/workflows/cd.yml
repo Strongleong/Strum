@@ -14,12 +14,49 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Pick the tag to release
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="$(git describe --tags --abbrev=0 --match 'v*')"
+            git checkout -q "$TAG"
+          fi
+
+          echo "Releasing $TAG"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
 
       - name: Build and test
         run: |
           cc build.c -o build
-          ./build -r
+          ./build
+          ./out/strum tests
+
+      - name: Check the changelog has an entry for this tag
+        run: |
+          if ! grep -Fxq "## ${TAG}" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## ${TAG}' heading"
+            exit 1
+          fi
+
+      - name: Prepare release notes
+        run: |
+          awk -v heading="## ${TAG}" '
+            $0 == heading { found=1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::Could not extract changelog entry for ${TAG}"
+            exit 1
+          fi
+
+          cat release-notes.md
 
       - name: Package binary
         run: |
@@ -29,11 +66,11 @@ jobs:
           tar -czf strum-linux-amd64.tar.gz -C dist strum
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ env.TAG }}
+          body_path: ${{ github.workspace }}/release-notes.md
           files: |
             strum-linux-amd64.tar.gz
             ./out/strum
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
+          token: ${{ secrets.GITHUB_TOKEN }}
