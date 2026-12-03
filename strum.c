@@ -58,8 +58,9 @@
 #define OPTLY_GEN_HELP_FLAG
 #define OPTLY_GEN_VERSION_FLAG
 // NOTE: optly's version flag defaults to -v, which we want for --verbose.
-#define OPTLY_VERSION_SHORT_FLAG "-V"
+#define OPTLY_VERSION_SHORT_FLAG 'V'
 #define OPTLY_NO_EXIT
+#define OPTLY_IMPLEMENTATION
 #include "./thirdparty/optly.h"
 
 // ============================================================================
@@ -2770,12 +2771,12 @@ int32_t main(int32_t argc, char **argv) {
     optly_flag_enum("color", 'c', "When to colour output", optly_enum_values("auto", "auto", "always", "never")),
     optly_flag_bool("noescape", 'n', "Do not escape blob content", .value.as_bool = false),
     optly_flag_bool("gitignore", 0, "Generate .gitignore entry for .side_effects folder", .value.as_bool = false),
-    NULL_FLAG,
+    OPTLY_NULL_FLAG,
   };
 
   OptlyPositional positionals[] = {
     optly_positional("target", "A .tspec file or a directory to search (default: " STRUM_DEFAULT_TARGET ")", .min = 0, .max = 0),
-    NULL_POSITIONAL,
+    OPTLY_NULL_POSITIONAL,
   };
 
   OptlyCommand cmd = {
