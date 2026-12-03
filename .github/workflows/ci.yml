@@ -24,7 +24,7 @@ jobs:
         run: |
           cc build.c -o build
           ./build
-          ./out strum tests
+          ./out/strum tests
 
   windows:
     runs-on: windows-latest
