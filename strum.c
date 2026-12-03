@@ -1238,6 +1238,7 @@ static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd,
 // Process execution
 // ============================================================================
 
+#ifndef _WIN32
 static void strum_set_nonblocking(int32_t fd) {
   LOGCIE_TRACE("strum_set_nonblocking(%d)", fd);
 
@@ -1254,6 +1255,7 @@ static void strum_set_nonblocking(int32_t fd) {
     LOGCIE_WARN("fcntl(F_SETFL) failed: %s", strerror(errno));
   }
 }
+#endif
 
 static void strum_stream_init(TspecStream *stream, const char *name, const TspecCommand *cmd, TspecAssertionType exact_type, TspecAssertionType contains_type) {
   assert(stream);
@@ -1406,6 +1408,7 @@ static void strum_stream_feed(TspecStream *stream, const uint8_t *data, size_t s
 //
 // NOTE: no trace here despite the I/O -- this runs on every poll tick of every
 // command, so tracing it would bury the run rather than describe it.
+#ifndef _WIN32
 static void strum_stream_drain(int32_t fd, TspecStream *stream) {
   assert(fd >= 0);
   assert(stream);
@@ -1436,6 +1439,7 @@ static void strum_stream_drain(int32_t fd, TspecStream *stream) {
     break;
   }
 }
+#endif
 
 // NOTE: splitting rules are section 9.1.2: spaces separate, double quotes
 // group, "" inside a quoted argument is a literal quote, no other escapes.
@@ -1601,6 +1605,17 @@ static uint8_t strum_build_command_line(char *const argv[], char *out, size_t ca
 }
 #endif  // _WIN32
 
+#ifdef _WIN32
+// TODO: CreateProcessA with strum_build_command_line.
+static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_dir, TspecExecResult *result) {
+  (void)cmd;
+  (void)base_dir;
+  (void)result;
+
+  LOGCIE_ERROR("Running commands is not supported on Windows yet");
+  return 0;
+}
+#else
 // NOTE: runs in the forked child, between fork and exec. write() is
 // async-signal-safe; logging from here is not, which is why the parent does
 // the reporting.
@@ -1874,6 +1889,7 @@ static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_d
 
   return 1;
 }
+#endif
 
 // ============================================================================
 // Diagnostics
