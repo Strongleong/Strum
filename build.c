@@ -136,7 +136,8 @@ static const char *const build_msvc_include_flags[] = {"/I.", "/I./libs", NULL};
 // start of logging
 // Logcie is too much for this
 
-static const char *const build_release_skip[] = {".git", BUILD_CHANGELOG, "tests", "test.tspec", NULL};
+// NOTE: thirdparty and build.c are vendored: their *_VERSION_* defines and tags are not strum's.
+static const char *const build_release_skip[] = {".git", BUILD_CHANGELOG, "tests", "test.tspec", "thirdparty", "build.c", NULL};
 
 // NOTE: ERROR: an operation failed and the caller decides what happens next. FATAL: the program gives up right there.
 typedef enum BuildLogLevel {
