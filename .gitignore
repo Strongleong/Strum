@@ -2,3 +2,4 @@ out/
 build
 tests/*/.side_effects/
 tests/*/fixtures/.side_effects/
+compile_commands.json
