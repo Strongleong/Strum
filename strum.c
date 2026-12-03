@@ -31,9 +31,7 @@
 
 #include <assert.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <limits.h>
-#include <poll.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -41,10 +39,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <windows.h>
+// --
+#include <direct.h>
+#include <io.h>
+#else
 #include <dirent.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
 // --
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -485,7 +490,17 @@ static void strum_copy_name(char *dst, size_t dst_cap, const char *src) {
   dst[len] = '\0';
 }
 
+// ============================================================================
+// Platform
+// ============================================================================
+//
+// NOTE: everything that differs between POSIX and Windows, apart from running
+// a command. Failures leave errno set, so callers report them with strerror().
+
 static uint64_t strum_time_ms(void) {
+#ifdef _WIN32
+  return (uint64_t)GetTickCount64();
+#else
   struct timespec ts;
 
   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
@@ -494,6 +509,204 @@ static uint64_t strum_time_ms(void) {
   }
 
   return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+#endif
+}
+
+static uint8_t strum_is_terminal(FILE *stream) {
+#ifdef _WIN32
+  return _isatty(_fileno(stream)) ? 1 : 0;
+#else
+  return isatty(fileno(stream)) ? 1 : 0;
+#endif
+}
+
+typedef enum StrumPathKind {
+  STRUM_PATH_NONE,
+  STRUM_PATH_FILE,
+  STRUM_PATH_DIR,
+} StrumPathKind;
+
+// NOTE: with follow = 0 a symlink is a file, whatever it points to, so
+// strum_rm_rf removes the link and never walks into its target.
+static StrumPathKind strum_path_kind(const char *path, uint8_t follow) {
+  assert(path);
+
+#ifdef _WIN32
+  DWORD attributes = GetFileAttributesA(path);
+
+  if (attributes == INVALID_FILE_ATTRIBUTES) {
+    DWORD error = GetLastError();
+    errno       = (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) ? ENOENT : EACCES;
+    return STRUM_PATH_NONE;
+  }
+
+  if (!follow && (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+    return STRUM_PATH_FILE;
+  }
+
+  return (attributes & FILE_ATTRIBUTE_DIRECTORY) ? STRUM_PATH_DIR : STRUM_PATH_FILE;
+#else
+  struct stat st;
+
+  if ((follow ? stat(path, &st) : lstat(path, &st)) != 0) {
+    return STRUM_PATH_NONE;
+  }
+
+  return S_ISDIR(st.st_mode) ? STRUM_PATH_DIR : STRUM_PATH_FILE;
+#endif
+}
+
+static uint8_t strum_file_size(const char *path, uint64_t *size) {
+  assert(path);
+  assert(size);
+
+#ifdef _WIN32
+  WIN32_FILE_ATTRIBUTE_DATA data;
+
+  if (!GetFileAttributesExA(path, GetFileExInfoStandard, &data)) {
+    DWORD error = GetLastError();
+    errno       = (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) ? ENOENT : EACCES;
+    return 0;
+  }
+
+  *size = ((uint64_t)data.nFileSizeHigh << 32) | data.nFileSizeLow;
+  return 1;
+#else
+  struct stat st;
+
+  if (stat(path, &st) != 0) {
+    return 0;
+  }
+
+  *size = (uint64_t)st.st_size;
+  return 1;
+#endif
+}
+
+static int32_t strum_make_dir(const char *path) {
+#ifdef _WIN32
+  return _mkdir(path);
+#else
+  return mkdir(path, 0755);
+#endif
+}
+
+static int32_t strum_remove_dir(const char *path) {
+#ifdef _WIN32
+  return _rmdir(path);
+#else
+  return rmdir(path);
+#endif
+}
+
+// NOTE: a file or a symlink. On Windows a symlink to a directory only goes
+// away with _rmdir.
+static int32_t strum_remove_file(const char *path) {
+#ifdef _WIN32
+  return remove(path) == 0 ? 0 : _rmdir(path);
+#else
+  return unlink(path);
+#endif
+}
+
+// NOTE: on POSIX fails like realpath(); on Windows the path does not have to
+// exist and symlinks are not resolved.
+static uint8_t strum_full_path(const char *path, char *out, size_t out_cap) {
+#ifdef _WIN32
+  return _fullpath(out, path, out_cap) != NULL;
+#else
+  char resolved[PATH_MAX];
+
+  if (!realpath(path, resolved)) {
+    return 0;
+  }
+
+  if (strlen(resolved) >= out_cap) {
+    errno = ENAMETOOLONG;
+    return 0;
+  }
+
+  strcpy(out, resolved);
+  return 1;
+#endif
+}
+
+typedef struct StrumDir {
+#ifdef _WIN32
+  HANDLE           handle;
+  WIN32_FIND_DATAA data;
+  uint8_t          has_entry;
+  char             name[MAX_PATH];
+#else
+  DIR *dir;
+#endif
+} StrumDir;
+
+static uint8_t strum_dir_open(StrumDir *dir, const char *path) {
+  assert(dir);
+  assert(path);
+
+#ifdef _WIN32
+  char pattern[PATH_MAX];
+
+  if (snprintf(pattern, sizeof(pattern), "%s\\*", path) >= (int)sizeof(pattern)) {
+    errno = ENAMETOOLONG;
+    return 0;
+  }
+
+  dir->handle = FindFirstFileA(pattern, &dir->data);
+
+  if (dir->handle == INVALID_HANDLE_VALUE) {
+    DWORD error = GetLastError();
+    errno       = (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) ? ENOENT : EACCES;
+    return 0;
+  }
+
+  dir->has_entry = 1;
+  return 1;
+#else
+  dir->dir = opendir(path);
+  return dir->dir != NULL;
+#endif
+}
+
+// NOTE: the next name in the directory, without "." and "..", or NULL at the end.
+static const char *strum_dir_next(StrumDir *dir) {
+  assert(dir);
+
+  for (;;) {
+#ifdef _WIN32
+    if (!dir->has_entry) {
+      return NULL;
+    }
+
+    const char *name = dir->name;
+    snprintf(dir->name, sizeof(dir->name), "%s", dir->data.cFileName);
+    dir->has_entry = FindNextFileA(dir->handle, &dir->data) ? 1 : 0;
+#else
+    struct dirent *entry = readdir(dir->dir);
+
+    if (!entry) {
+      return NULL;
+    }
+
+    const char *name = entry->d_name;
+#endif
+
+    if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0) {
+      return name;
+    }
+  }
+}
+
+static void strum_dir_close(StrumDir *dir) {
+  assert(dir);
+
+#ifdef _WIN32
+  FindClose(dir->handle);
+#else
+  closedir(dir->dir);
+#endif
 }
 
 static void strum_rm_rf(const char *path) {
@@ -501,41 +714,37 @@ static void strum_rm_rf(const char *path) {
 
   assert(path);
 
-  struct stat st;
+  StrumPathKind kind = strum_path_kind(path, 0);
 
-  if (lstat(path, &st) != 0) {
+  if (kind == STRUM_PATH_NONE) {
     return;
   }
 
-  if (!S_ISDIR(st.st_mode)) {
-    if (unlink(path) != 0) {
+  if (kind != STRUM_PATH_DIR) {
+    if (strum_remove_file(path) != 0) {
       LOGCIE_WARN("Could not remove '%s': %s", path, strerror(errno));
     }
 
     return;
   }
 
-  DIR *dir = opendir(path);
+  StrumDir dir;
 
-  if (dir) {
-    struct dirent *entry;
+  if (strum_dir_open(&dir, path)) {
+    const char *name;
 
-    while ((entry = readdir(dir)) != NULL) {
-      if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
-        continue;
-      }
-
+    while ((name = strum_dir_next(&dir)) != NULL) {
       char child[PATH_MAX];
 
-      if (strum_join_path(path, entry->d_name, child, sizeof(child))) {
+      if (strum_join_path(path, name, child, sizeof(child))) {
         strum_rm_rf(child);
       }
     }
 
-    closedir(dir);
+    strum_dir_close(&dir);
   }
 
-  if (rmdir(path) != 0) {
+  if (strum_remove_dir(path) != 0) {
     LOGCIE_WARN("Could not remove directory '%s': %s", path, strerror(errno));
   }
 }
@@ -1321,11 +1530,11 @@ static uint8_t strum_build_argv(const TspecCommand *cmd, char storage[][TSPEC_MA
 static uint8_t strum_build_command_line(char *const argv[], char *out, size_t cap) {
   size_t len = 0;
 
-#define PUT(ch)             \
-  do {                      \
-    if (len + 1 >= cap) {   \
-      return 0;             \
-    }                       \
+#define PUT(ch)              \
+  do {                       \
+    if (len + 1 >= cap) {    \
+      return 0;              \
+    }                        \
     out[len++] = (char)(ch); \
   } while (0)
 
@@ -1920,7 +2129,7 @@ static uint8_t strum_check_file(const TspecAssertion *assertion, const char *bas
   }
 
   if (assertion->type == TSPEC_ASSERT_FILE_MISSING) {
-    if (access(full_path, F_OK) == 0) {
+    if (strum_path_kind(full_path, 1) != STRUM_PATH_NONE) {
       LOGCIE_ERROR("Expected '%s' to be missing, but it exists", file->path);
       strum_hint_file_path(file->path, base_dir, 0);
       return 0;
@@ -1930,7 +2139,7 @@ static uint8_t strum_check_file(const TspecAssertion *assertion, const char *bas
   }
 
   if (assertion->type == TSPEC_ASSERT_FILE) {
-    if (access(full_path, F_OK) != 0) {
+    if (strum_path_kind(full_path, 1) == STRUM_PATH_NONE) {
       LOGCIE_ERROR("Expected '%s' to exist: %s", file->path, strerror(errno));
       strum_hint_file_path(file->path, base_dir, 1);
       return 0;
@@ -1941,18 +2150,18 @@ static uint8_t strum_check_file(const TspecAssertion *assertion, const char *bas
 
   assert(assertion->type == TSPEC_ASSERT_FILE_CONTAINS);
 
-  struct stat st;
+  uint64_t size;
 
-  if (stat(full_path, &st) != 0) {
+  if (!strum_file_size(full_path, &size)) {
     LOGCIE_ERROR("Expected '%s' to exist: %s", file->path, strerror(errno));
     strum_hint_file_path(file->path, base_dir, 1);
     return 0;
   }
 
-  if ((size_t)st.st_size != file->content.size) {
-    LOGCIE_ERROR("Size mismatch for '%s': expected %zu bytes, got %lld", file->path, file->content.size, (long long)st.st_size);
+  if (size != file->content.size) {
+    LOGCIE_ERROR("Size mismatch for '%s': expected %zu bytes, got %llu", file->path, file->content.size, (unsigned long long)size);
 
-    if ((size_t)st.st_size == file->content.size + 1) {
+    if (size == file->content.size + 1) {
       STRUM_NOTE("the file is exactly one byte longer, which is usually a trailing newline the declared size leaves out.");
     }
 
@@ -2147,19 +2356,10 @@ static uint8_t strum_resolve_base_dir(const char *spec_path, char *out, size_t o
     return 0;
   }
 
-  char resolved[PATH_MAX];
-
-  if (!realpath(dir, resolved)) {
+  if (!strum_full_path(dir, out, out_cap)) {
     LOGCIE_ERROR("Could not resolve directory '%s': %s", dir, strerror(errno));
     return 0;
   }
-
-  if (strlen(resolved) >= out_cap) {
-    LOGCIE_ERROR("Resolved directory path is too long: '%s'", resolved);
-    return 0;
-  }
-
-  strcpy(out, resolved);
   LOGCIE_DEBUG("Base directory for '%s' is '%s'", spec_path, out);
   return 1;
 }
@@ -2175,7 +2375,7 @@ static uint8_t strum_prepare_side_effects(StrumRunner *runner) {
 
   strum_rm_rf(runner->side_effects_dir);
 
-  if (mkdir(runner->side_effects_dir, 0755) != 0) {
+  if (strum_make_dir(runner->side_effects_dir) != 0) {
     LOGCIE_ERROR("Could not create '%s': %s", runner->side_effects_dir, strerror(errno));
     return 0;
   }
@@ -2466,35 +2666,35 @@ static void strum_discover(const char *dir, StrumFileList *list, size_t depth) {
     return;
   }
 
-  DIR *d = opendir(dir);
+  StrumDir d;
 
-  if (!d) {
+  if (!strum_dir_open(&d, dir)) {
     LOGCIE_ERROR("Failed to open directory '%s': %s", dir, strerror(errno));
     return;
   }
 
-  struct dirent *entry;
+  const char *name;
 
-  while ((entry = readdir(d)) != NULL) {
+  while ((name = strum_dir_next(&d)) != NULL) {
     // NOTE: this is also what keeps discovery out of ".side_effects".
-    if (entry->d_name[0] == '.') {
+    if (name[0] == '.') {
       continue;
     }
 
     char child[STRUM_MAX_PATH];
 
-    if (!strum_join_path(dir, entry->d_name, child, sizeof(child))) {
+    if (!strum_join_path(dir, name, child, sizeof(child))) {
       continue;
     }
 
-    struct stat st;
+    StrumPathKind kind = strum_path_kind(child, 1);
 
-    if (stat(child, &st) != 0) {
+    if (kind == STRUM_PATH_NONE) {
       LOGCIE_WARN("Could not stat '%s': %s", child, strerror(errno));
       continue;
     }
 
-    if (S_ISDIR(st.st_mode)) {
+    if (kind == STRUM_PATH_DIR) {
       strum_discover(child, list, depth + 1);
       continue;
     }
@@ -2505,7 +2705,7 @@ static void strum_discover(const char *dir, StrumFileList *list, size_t depth) {
     }
   }
 
-  closedir(d);
+  strum_dir_close(&d);
 }
 
 // NOTE: `required` separates "you asked for this and it is not there", which
@@ -2517,9 +2717,9 @@ static uint8_t strum_collect_target(const char *target, StrumFileList *list, uin
   assert(target);
   assert(list);
 
-  struct stat st;
+  StrumPathKind kind = strum_path_kind(target, 1);
 
-  if (stat(target, &st) != 0) {
+  if (kind == STRUM_PATH_NONE) {
     if (!required && errno == ENOENT) {
       LOGCIE_VERBOSE("No '%s' directory here, so there is nothing to run", target);
       return 1;
@@ -2529,7 +2729,7 @@ static uint8_t strum_collect_target(const char *target, StrumFileList *list, uin
     return 0;
   }
 
-  if (S_ISDIR(st.st_mode)) {
+  if (kind == STRUM_PATH_DIR) {
     size_t before = list->count;
 
     strum_discover(target, list, 0);
@@ -2615,7 +2815,7 @@ static uint8_t strum_color_from_name(const char *name) {
     return 0;
   }
 
-  return isatty(fileno(stdout)) ? 1 : 0;
+  return strum_is_terminal(stdout);
 }
 
 static uint8_t strum_log_filter(const void *data, Logcie_Log *log) {
