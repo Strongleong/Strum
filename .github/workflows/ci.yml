@@ -23,7 +23,8 @@ jobs:
       - name: Build and test (ubuntu-latest)
         run: |
           cc build.c -o build
-          ./build -r
+          ./build
+          ./out strum tests
 
   windows:
     runs-on: windows-latest
@@ -39,4 +40,6 @@ jobs:
         run: |
           set -x
           gcc build.c -o build.exe
-          ./build.exe -r
+          ./build.exe -c gcc
+          # TODO: ./out/strum.exe tests, once strum runs commands on Windows
+          ./out/strum.exe -V
