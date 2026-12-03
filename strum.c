@@ -72,7 +72,14 @@
 // Constants
 // ============================================================================
 
-#define STRUM_VERSION "1.2.0"
+// NOTE: ./build release bumps these three.
+#define STRUM_VERSION_MAJOR 1
+#define STRUM_VERSION_MINOR 2
+#define STRUM_VERSION_PATCH 0
+
+#define STRUM_STRINGIFY_(x) #x
+#define STRUM_STRINGIFY(x)  STRUM_STRINGIFY_(x)
+#define STRUM_VERSION       STRUM_STRINGIFY(STRUM_VERSION_MAJOR) "." STRUM_STRINGIFY(STRUM_VERSION_MINOR) "." STRUM_STRINGIFY(STRUM_VERSION_PATCH)
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
