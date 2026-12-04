@@ -2303,44 +2303,30 @@ static Logcie_LogLevel strum_min_level = LOGCIE_LEVEL_INFO;
 // itself already lives in the runner, ready for that.
 static StrumReport *strum_active_report = NULL;
 
-// NOTE: stands in for logcie_printf_writer so that capturing a line and
+// NOTE: stands in for logcie_file_writer, so that capturing a line and
 // printing it are the same code path, formatting included.
-static size_t strum_log_writer(void *user_data, const char *fmt, va_list *va, ...) {
-  assert(fmt);
+static size_t strum_log_writer(void *user_data, const Logcie_Log *log, const char *bytes, size_t len) {
+  (void)log;
 
-  va_list args;
-
-  if (va != NULL) {
-    va_copy(args, *va);
-  } else {
-    va_start(args, va);
-  }
-
-  int32_t written = 0;
+  assert(bytes);
 
   if (strum_active_report) {
     StrumReport *report = strum_active_report;
-    size_t       room   = sizeof(report->data) - report->size;
+    size_t       room   = sizeof(report->data) - 1 - report->size;
 
-    written = vsnprintf(report->data + report->size, room, fmt, args);
-
-    if (written < 0) {
-      written = 0;
-    } else if ((size_t)written >= room) {
-      report->size               = sizeof(report->data) - 1;
-      report->overflowed         = 1;
-      report->data[report->size] = '\0';
-      written                    = (int32_t)room;
-    } else {
-      report->size += (size_t)written;
+    if (len > room) {
+      len                = room;
+      report->overflowed = 1;
     }
-  } else {
-    assert(user_data);
-    written = vfprintf((FILE *)user_data, fmt, args);
+
+    memcpy(report->data + report->size, bytes, len);
+    report->size += len;
+    report->data[report->size] = '\0';
+    return len;
   }
 
-  va_end(args);
-  return written > 0 ? (size_t)written : 0;
+  assert(user_data);
+  return fwrite(bytes, 1, len, (FILE *)user_data);
 }
 
 static void strum_report_begin(StrumReport *report) {
@@ -2901,7 +2887,7 @@ static const char *strum_label_color(const char *label, Logcie_LogLevel level) {
 // label like NOTE cannot be expressed through it. Everything after a ':' in
 // the module is treated as a display label here, which lets a line's label be
 // chosen independently of the severity that decides whether it prints at all.
-static size_t strum_log_formatter(Logcie_Writer *writer, void *user_data, Logcie_Log log, va_list *args) {
+static size_t strum_log_formatter(Logcie_Writer *writer, void *user_data, Logcie_Log log) {
   (void)user_data;
 
   assert(writer);
@@ -2939,25 +2925,52 @@ static size_t strum_log_formatter(Logcie_Writer *writer, void *user_data, Logcie
   const char *color = strum_color ? strum_label_color(label, log.level) : "";
   const char *reset = strum_color ? LOGCIE_COLOR_RESET : "";
 
-  size_t written = 0;
-
-  written += writer->write(writer->data, "%s[%s]%s %s%-7s%s", NULL, dim, module, reset, color, tag, reset);
-
   // NOTE: anything written while a test is being captured is detail belonging
   // to that test, so it is indented here rather than at every call site.
-  if (strum_active_report) {
-    written += writer->write(writer->data, "    ", NULL);
+  char prefix[128];
+  int  prefix_len = snprintf(prefix, sizeof(prefix), "%s[%s]%s %s%-7s%s%s", dim, module, reset, color, tag, reset, strum_active_report ? "    " : "");
+
+  if (prefix_len < 0) {
+    return 0;
   }
 
-  written += writer->write(writer->data, log.msg, args);
-  written += writer->write(writer->data, "\n", NULL);
+  if ((size_t)prefix_len >= sizeof(prefix)) {
+    prefix_len = (int)sizeof(prefix) - 1;
+  }
+
+  // NOTE: logcie wants one write per line, so the line is built whole. Most
+  // fit on the stack; a long one (an escaped blob) goes to the heap.
+  char   stack_line[1024];
+  char  *line    = stack_line;
+  size_t cap     = sizeof(stack_line) - (size_t)prefix_len - 1;
+  size_t msg_len = logcie_render_message(stack_line + prefix_len, cap, &log);
+
+  if (msg_len >= cap) {
+    line = malloc((size_t)prefix_len + msg_len + 2);
+
+    if (!line) {
+      line    = stack_line;
+      msg_len = cap - 1;
+    } else {
+      logcie_render_message(line + prefix_len, msg_len + 1, &log);
+    }
+  }
+
+  memcpy(line, prefix, (size_t)prefix_len);
+  line[prefix_len + msg_len] = '\n';
+
+  size_t written = writer->write(writer->data, &log, line, (size_t)prefix_len + msg_len + 1);
+
+  if (line != stack_line) {
+    free(line);
+  }
 
   return written;
 }
 
 static Logcie_Sink strum_sink = {
   .formatter = {strum_log_formatter, NULL},
-  .writer    = {strum_log_writer, NULL},
+  .writer    = {strum_log_writer, NULL, NULL},
   .filter    = {strum_log_filter, &strum_min_level},
 };
 
@@ -2983,6 +2996,8 @@ static void strum_log_init(void) {
   strum_sink.writer.data = stdout;
   strum_color            = strum_color_from_name("auto");
 
+  // NOTE: logcie starts with a default sink of its own.
+  logcie_remove_all_sinks();
   logcie_add_sink(&strum_sink);
 }
 
