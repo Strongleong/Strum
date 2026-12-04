@@ -29,6 +29,9 @@
 #define _POSIX_C_SOURCE 200809L
 #define _XOPEN_SOURCE   700
 
+// NOTE: MinGW's default printf is msvcrt's, which does not know %zu.
+#define __USE_MINGW_ANSI_STDIO 1
+
 #include <assert.h>
 #include <errno.h>
 #include <limits.h>
@@ -41,6 +44,9 @@
 #include <time.h>
 
 #ifdef _WIN32
+// NOTE: NOGDI because wingdi.h defines ERROR, which breaks OPTLY_LOG(ERROR, ...).
+#define NOGDI
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 // --
 #include <direct.h>
