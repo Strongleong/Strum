@@ -8,17 +8,55 @@ on:
     paths:
       - '**/*.c'
       - '**/*.h'
+      - '**/*.tspec'
+      - '.github/workflows/ci.yml'
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    name: Build and test (ubuntu-latest)
 
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and test (ubuntu-latest)
+        run: |
+          cc build.c -o build
+          ./build
+          ./out/strum tests
+
+  windows:
+    runs-on: windows-latest
+    name: Build and tests (windows-mingw)
+
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
       - name: Build and test
         run: |
-          cc build.c -o build
-          ./build -r
+          set -x
+          gcc build.c -o build.exe
+          ./build.exe -c gcc
+          # TODO: ./out/strum.exe tests, once strum runs commands on Windows
+          ./out/strum.exe -V
 
+  windows-msvc:
+    runs-on: windows-latest
+    name: Build and tests (windows-msvc)
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: step-security/msvc-dev-cmd@v1
+
+      - name: Build and test
+        shell: cmd
+        run: |
+          cl /nologo /W4 /std:c11 /TC build.c /Fe:build.exe || exit /b 1
+          build.exe -c cl -x cl || exit /b 1
+          rem TODO: out\strum.exe tests, once strum runs commands on Windows
+          out\strum.exe -V

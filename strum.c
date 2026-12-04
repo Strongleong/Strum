@@ -29,12 +29,12 @@
 #define _POSIX_C_SOURCE 200809L
 #define _XOPEN_SOURCE   700
 
+// NOTE: MinGW's default printf is msvcrt's, which does not know %zu.
+#define __USE_MINGW_ANSI_STDIO 1
+
 #include <assert.h>
-#include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <limits.h>
-#include <poll.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -42,11 +42,25 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+#ifdef _WIN32
+// NOTE: NOGDI because wingdi.h defines ERROR, which breaks OPTLY_LOG(ERROR, ...).
+#define NOGDI
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+// --
+#include <direct.h>
+#include <io.h>
+#else
+#include <dirent.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <unistd.h>
 // --
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#endif
 
 #define LOGCIE_MODULE "STRUM"
 #define LOGCIE_IMPLEMENTATION
@@ -55,15 +69,23 @@
 #define OPTLY_GEN_HELP_FLAG
 #define OPTLY_GEN_VERSION_FLAG
 // NOTE: optly's version flag defaults to -v, which we want for --verbose.
-#define OPTLY_VERSION_SHORT_FLAG "-V"
+#define OPTLY_VERSION_SHORT_FLAG 'V'
 #define OPTLY_NO_EXIT
+#define OPTLY_IMPLEMENTATION
 #include "./thirdparty/optly.h"
 
 // ============================================================================
 // Constants
 // ============================================================================
 
-#define STRUM_VERSION "1.2.0"
+// NOTE: ./build release bumps these three.
+#define STRUM_VERSION_MAJOR 1
+#define STRUM_VERSION_MINOR 2
+#define STRUM_VERSION_PATCH 0
+
+#define STRUM_STRINGIFY_(x) #x
+#define STRUM_STRINGIFY(x)  STRUM_STRINGIFY_(x)
+#define STRUM_VERSION       STRUM_STRINGIFY(STRUM_VERSION_MAJOR) "." STRUM_STRINGIFY(STRUM_VERSION_MINOR) "." STRUM_STRINGIFY(STRUM_VERSION_PATCH)
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -481,7 +503,17 @@ static void strum_copy_name(char *dst, size_t dst_cap, const char *src) {
   dst[len] = '\0';
 }
 
+// ============================================================================
+// Platform
+// ============================================================================
+//
+// NOTE: everything that differs between POSIX and Windows, apart from running
+// a command. Failures leave errno set, so callers report them with strerror().
+
 static uint64_t strum_time_ms(void) {
+#ifdef _WIN32
+  return (uint64_t)GetTickCount64();
+#else
   struct timespec ts;
 
   if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
@@ -490,6 +522,204 @@ static uint64_t strum_time_ms(void) {
   }
 
   return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+#endif
+}
+
+static uint8_t strum_is_terminal(FILE *stream) {
+#ifdef _WIN32
+  return _isatty(_fileno(stream)) ? 1 : 0;
+#else
+  return isatty(fileno(stream)) ? 1 : 0;
+#endif
+}
+
+typedef enum StrumPathKind {
+  STRUM_PATH_NONE,
+  STRUM_PATH_FILE,
+  STRUM_PATH_DIR,
+} StrumPathKind;
+
+// NOTE: with follow = 0 a symlink is a file, whatever it points to, so
+// strum_rm_rf removes the link and never walks into its target.
+static StrumPathKind strum_path_kind(const char *path, uint8_t follow) {
+  assert(path);
+
+#ifdef _WIN32
+  DWORD attributes = GetFileAttributesA(path);
+
+  if (attributes == INVALID_FILE_ATTRIBUTES) {
+    DWORD error = GetLastError();
+    errno       = (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) ? ENOENT : EACCES;
+    return STRUM_PATH_NONE;
+  }
+
+  if (!follow && (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+    return STRUM_PATH_FILE;
+  }
+
+  return (attributes & FILE_ATTRIBUTE_DIRECTORY) ? STRUM_PATH_DIR : STRUM_PATH_FILE;
+#else
+  struct stat st;
+
+  if ((follow ? stat(path, &st) : lstat(path, &st)) != 0) {
+    return STRUM_PATH_NONE;
+  }
+
+  return S_ISDIR(st.st_mode) ? STRUM_PATH_DIR : STRUM_PATH_FILE;
+#endif
+}
+
+static uint8_t strum_file_size(const char *path, uint64_t *size) {
+  assert(path);
+  assert(size);
+
+#ifdef _WIN32
+  WIN32_FILE_ATTRIBUTE_DATA data;
+
+  if (!GetFileAttributesExA(path, GetFileExInfoStandard, &data)) {
+    DWORD error = GetLastError();
+    errno       = (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) ? ENOENT : EACCES;
+    return 0;
+  }
+
+  *size = ((uint64_t)data.nFileSizeHigh << 32) | data.nFileSizeLow;
+  return 1;
+#else
+  struct stat st;
+
+  if (stat(path, &st) != 0) {
+    return 0;
+  }
+
+  *size = (uint64_t)st.st_size;
+  return 1;
+#endif
+}
+
+static int32_t strum_make_dir(const char *path) {
+#ifdef _WIN32
+  return _mkdir(path);
+#else
+  return mkdir(path, 0755);
+#endif
+}
+
+static int32_t strum_remove_dir(const char *path) {
+#ifdef _WIN32
+  return _rmdir(path);
+#else
+  return rmdir(path);
+#endif
+}
+
+// NOTE: a file or a symlink. On Windows a symlink to a directory only goes
+// away with _rmdir.
+static int32_t strum_remove_file(const char *path) {
+#ifdef _WIN32
+  return remove(path) == 0 ? 0 : _rmdir(path);
+#else
+  return unlink(path);
+#endif
+}
+
+// NOTE: on POSIX fails like realpath(); on Windows the path does not have to
+// exist and symlinks are not resolved.
+static uint8_t strum_full_path(const char *path, char *out, size_t out_cap) {
+#ifdef _WIN32
+  return _fullpath(out, path, out_cap) != NULL;
+#else
+  char resolved[PATH_MAX];
+
+  if (!realpath(path, resolved)) {
+    return 0;
+  }
+
+  if (strlen(resolved) >= out_cap) {
+    errno = ENAMETOOLONG;
+    return 0;
+  }
+
+  strcpy(out, resolved);
+  return 1;
+#endif
+}
+
+typedef struct StrumDir {
+#ifdef _WIN32
+  HANDLE           handle;
+  WIN32_FIND_DATAA data;
+  uint8_t          has_entry;
+  char             name[MAX_PATH];
+#else
+  DIR *dir;
+#endif
+} StrumDir;
+
+static uint8_t strum_dir_open(StrumDir *dir, const char *path) {
+  assert(dir);
+  assert(path);
+
+#ifdef _WIN32
+  char pattern[PATH_MAX];
+
+  if (snprintf(pattern, sizeof(pattern), "%s\\*", path) >= (int)sizeof(pattern)) {
+    errno = ENAMETOOLONG;
+    return 0;
+  }
+
+  dir->handle = FindFirstFileA(pattern, &dir->data);
+
+  if (dir->handle == INVALID_HANDLE_VALUE) {
+    DWORD error = GetLastError();
+    errno       = (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) ? ENOENT : EACCES;
+    return 0;
+  }
+
+  dir->has_entry = 1;
+  return 1;
+#else
+  dir->dir = opendir(path);
+  return dir->dir != NULL;
+#endif
+}
+
+// NOTE: the next name in the directory, without "." and "..", or NULL at the end.
+static const char *strum_dir_next(StrumDir *dir) {
+  assert(dir);
+
+  for (;;) {
+#ifdef _WIN32
+    if (!dir->has_entry) {
+      return NULL;
+    }
+
+    const char *name = dir->name;
+    snprintf(dir->name, sizeof(dir->name), "%s", dir->data.cFileName);
+    dir->has_entry = FindNextFileA(dir->handle, &dir->data) ? 1 : 0;
+#else
+    struct dirent *entry = readdir(dir->dir);
+
+    if (!entry) {
+      return NULL;
+    }
+
+    const char *name = entry->d_name;
+#endif
+
+    if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0) {
+      return name;
+    }
+  }
+}
+
+static void strum_dir_close(StrumDir *dir) {
+  assert(dir);
+
+#ifdef _WIN32
+  FindClose(dir->handle);
+#else
+  closedir(dir->dir);
+#endif
 }
 
 static void strum_rm_rf(const char *path) {
@@ -497,41 +727,37 @@ static void strum_rm_rf(const char *path) {
 
   assert(path);
 
-  struct stat st;
+  StrumPathKind kind = strum_path_kind(path, 0);
 
-  if (lstat(path, &st) != 0) {
+  if (kind == STRUM_PATH_NONE) {
     return;
   }
 
-  if (!S_ISDIR(st.st_mode)) {
-    if (unlink(path) != 0) {
+  if (kind != STRUM_PATH_DIR) {
+    if (strum_remove_file(path) != 0) {
       LOGCIE_WARN("Could not remove '%s': %s", path, strerror(errno));
     }
 
     return;
   }
 
-  DIR *dir = opendir(path);
+  StrumDir dir;
 
-  if (dir) {
-    struct dirent *entry;
+  if (strum_dir_open(&dir, path)) {
+    const char *name;
 
-    while ((entry = readdir(dir)) != NULL) {
-      if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
-        continue;
-      }
-
+    while ((name = strum_dir_next(&dir)) != NULL) {
       char child[PATH_MAX];
 
-      if (strum_join_path(path, entry->d_name, child, sizeof(child))) {
+      if (strum_join_path(path, name, child, sizeof(child))) {
         strum_rm_rf(child);
       }
     }
 
-    closedir(dir);
+    strum_dir_close(&dir);
   }
 
-  if (rmdir(path) != 0) {
+  if (strum_remove_dir(path) != 0) {
     LOGCIE_WARN("Could not remove directory '%s': %s", path, strerror(errno));
   }
 }
@@ -1025,6 +1251,7 @@ static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd,
 // Process execution
 // ============================================================================
 
+#ifndef _WIN32
 static void strum_set_nonblocking(int32_t fd) {
   LOGCIE_TRACE("strum_set_nonblocking(%d)", fd);
 
@@ -1041,6 +1268,7 @@ static void strum_set_nonblocking(int32_t fd) {
     LOGCIE_WARN("fcntl(F_SETFL) failed: %s", strerror(errno));
   }
 }
+#endif
 
 static void strum_stream_init(TspecStream *stream, const char *name, const TspecCommand *cmd, TspecAssertionType exact_type, TspecAssertionType contains_type) {
   assert(stream);
@@ -1193,6 +1421,7 @@ static void strum_stream_feed(TspecStream *stream, const uint8_t *data, size_t s
 //
 // NOTE: no trace here despite the I/O -- this runs on every poll tick of every
 // command, so tracing it would bury the run rather than describe it.
+#ifndef _WIN32
 static void strum_stream_drain(int32_t fd, TspecStream *stream) {
   assert(fd >= 0);
   assert(stream);
@@ -1223,6 +1452,7 @@ static void strum_stream_drain(int32_t fd, TspecStream *stream) {
     break;
   }
 }
+#endif
 
 // NOTE: splitting rules are section 9.1.2: spaces separate, double quotes
 // group, "" inside a quoted argument is a literal quote, no other escapes.
@@ -1301,6 +1531,104 @@ static uint8_t strum_build_argv(const TspecCommand *cmd, char storage[][TSPEC_MA
   return 1;
 }
 
+#ifdef _WIN32
+// Windows has no API that takes an argument vector. CreateProcess takes a
+// single string and the child splits it again, so the vector strum built has
+// to be written back out in a form that splits into the same elements.
+//
+// The tspec escape is not the Windows one. A literal quote is written "" in an
+// args field and strum_build_argv has already turned it back into a bare ",
+// so it goes out as \" here. A backslash run immediately before a quote is
+// doubled for the same reason: without that, the backslash would escape the
+// quote instead of standing for itself.
+//
+// _spawnv is not usable for this. It joins the vector with spaces and quotes
+// nothing, so any argument containing a space silently becomes two.
+static uint8_t strum_build_command_line(char *const argv[], char *out, size_t cap) {
+  size_t len = 0;
+
+#define PUT(ch)              \
+  do {                       \
+    if (len + 1 >= cap) {    \
+      return 0;              \
+    }                        \
+    out[len++] = (char)(ch); \
+  } while (0)
+
+  for (size_t i = 0; argv[i]; i++) {
+    if (i > 0) {
+      PUT(' ');
+    }
+
+    const char *arg = argv[i];
+
+    // An argument only needs quoting if it would otherwise split, or if it
+    // would vanish. Everything else goes out as written, which keeps the
+    // common command line readable in a log.
+    uint8_t quote = (arg[0] == '\0' || strpbrk(arg, " \t\"") != NULL);
+
+    if (quote) {
+      PUT('"');
+    }
+
+    size_t slashes = 0;
+
+    for (const char *p = arg; *p; p++) {
+      if (*p == '\\') {
+        slashes++;
+        PUT('\\');
+        continue;
+      }
+
+      if (*p == '"') {
+        // The run of backslashes before a quote would escape it, so each one
+        // is doubled and the quote itself is escaped.
+        for (size_t n = 0; n < slashes; n++) {
+          PUT('\\');
+        }
+
+        PUT('\\');
+        PUT('"');
+        slashes = 0;
+        continue;
+      }
+
+      slashes = 0;
+      PUT(*p);
+    }
+
+    if (quote) {
+      // A trailing backslash run would escape the closing quote.
+      for (size_t n = 0; n < slashes; n++) {
+        PUT('\\');
+      }
+
+      PUT('"');
+    }
+  }
+
+  if (len >= cap) {
+    return 0;
+  }
+
+  out[len] = '\0';
+  return 1;
+
+#undef PUT
+}
+#endif  // _WIN32
+
+#ifdef _WIN32
+// TODO: CreateProcessA with strum_build_command_line.
+static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_dir, TspecExecResult *result) {
+  (void)cmd;
+  (void)base_dir;
+  (void)result;
+
+  LOGCIE_ERROR("Running commands is not supported on Windows yet");
+  return 0;
+}
+#else
 // NOTE: runs in the forked child, between fork and exec. write() is
 // async-signal-safe; logging from here is not, which is why the parent does
 // the reporting.
@@ -1574,6 +1902,7 @@ static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_d
 
   return 1;
 }
+#endif
 
 // ============================================================================
 // Diagnostics
@@ -1829,7 +2158,7 @@ static uint8_t strum_check_file(const TspecAssertion *assertion, const char *bas
   }
 
   if (assertion->type == TSPEC_ASSERT_FILE_MISSING) {
-    if (access(full_path, F_OK) == 0) {
+    if (strum_path_kind(full_path, 1) != STRUM_PATH_NONE) {
       LOGCIE_ERROR("Expected '%s' to be missing, but it exists", file->path);
       strum_hint_file_path(file->path, base_dir, 0);
       return 0;
@@ -1839,7 +2168,7 @@ static uint8_t strum_check_file(const TspecAssertion *assertion, const char *bas
   }
 
   if (assertion->type == TSPEC_ASSERT_FILE) {
-    if (access(full_path, F_OK) != 0) {
+    if (strum_path_kind(full_path, 1) == STRUM_PATH_NONE) {
       LOGCIE_ERROR("Expected '%s' to exist: %s", file->path, strerror(errno));
       strum_hint_file_path(file->path, base_dir, 1);
       return 0;
@@ -1850,18 +2179,18 @@ static uint8_t strum_check_file(const TspecAssertion *assertion, const char *bas
 
   assert(assertion->type == TSPEC_ASSERT_FILE_CONTAINS);
 
-  struct stat st;
+  uint64_t size;
 
-  if (stat(full_path, &st) != 0) {
+  if (!strum_file_size(full_path, &size)) {
     LOGCIE_ERROR("Expected '%s' to exist: %s", file->path, strerror(errno));
     strum_hint_file_path(file->path, base_dir, 1);
     return 0;
   }
 
-  if ((size_t)st.st_size != file->content.size) {
-    LOGCIE_ERROR("Size mismatch for '%s': expected %zu bytes, got %lld", file->path, file->content.size, (long long)st.st_size);
+  if (size != file->content.size) {
+    LOGCIE_ERROR("Size mismatch for '%s': expected %zu bytes, got %llu", file->path, file->content.size, (unsigned long long)size);
 
-    if ((size_t)st.st_size == file->content.size + 1) {
+    if (size == file->content.size + 1) {
       STRUM_NOTE("the file is exactly one byte longer, which is usually a trailing newline the declared size leaves out.");
     }
 
@@ -1974,44 +2303,30 @@ static Logcie_LogLevel strum_min_level = LOGCIE_LEVEL_INFO;
 // itself already lives in the runner, ready for that.
 static StrumReport *strum_active_report = NULL;
 
-// NOTE: stands in for logcie_printf_writer so that capturing a line and
+// NOTE: stands in for logcie_file_writer, so that capturing a line and
 // printing it are the same code path, formatting included.
-static size_t strum_log_writer(void *user_data, const char *fmt, va_list *va, ...) {
-  assert(fmt);
+static size_t strum_log_writer(void *user_data, const Logcie_Log *log, const char *bytes, size_t len) {
+  (void)log;
 
-  va_list args;
-
-  if (va != NULL) {
-    va_copy(args, *va);
-  } else {
-    va_start(args, va);
-  }
-
-  int32_t written = 0;
+  assert(bytes);
 
   if (strum_active_report) {
     StrumReport *report = strum_active_report;
-    size_t       room   = sizeof(report->data) - report->size;
+    size_t       room   = sizeof(report->data) - 1 - report->size;
 
-    written = vsnprintf(report->data + report->size, room, fmt, args);
-
-    if (written < 0) {
-      written = 0;
-    } else if ((size_t)written >= room) {
-      report->size               = sizeof(report->data) - 1;
-      report->overflowed         = 1;
-      report->data[report->size] = '\0';
-      written                    = (int32_t)room;
-    } else {
-      report->size += (size_t)written;
+    if (len > room) {
+      len                = room;
+      report->overflowed = 1;
     }
-  } else {
-    assert(user_data);
-    written = vfprintf((FILE *)user_data, fmt, args);
+
+    memcpy(report->data + report->size, bytes, len);
+    report->size += len;
+    report->data[report->size] = '\0';
+    return len;
   }
 
-  va_end(args);
-  return written > 0 ? (size_t)written : 0;
+  assert(user_data);
+  return fwrite(bytes, 1, len, (FILE *)user_data);
 }
 
 static void strum_report_begin(StrumReport *report) {
@@ -2056,19 +2371,10 @@ static uint8_t strum_resolve_base_dir(const char *spec_path, char *out, size_t o
     return 0;
   }
 
-  char resolved[PATH_MAX];
-
-  if (!realpath(dir, resolved)) {
+  if (!strum_full_path(dir, out, out_cap)) {
     LOGCIE_ERROR("Could not resolve directory '%s': %s", dir, strerror(errno));
     return 0;
   }
-
-  if (strlen(resolved) >= out_cap) {
-    LOGCIE_ERROR("Resolved directory path is too long: '%s'", resolved);
-    return 0;
-  }
-
-  strcpy(out, resolved);
   LOGCIE_DEBUG("Base directory for '%s' is '%s'", spec_path, out);
   return 1;
 }
@@ -2084,7 +2390,7 @@ static uint8_t strum_prepare_side_effects(StrumRunner *runner) {
 
   strum_rm_rf(runner->side_effects_dir);
 
-  if (mkdir(runner->side_effects_dir, 0755) != 0) {
+  if (strum_make_dir(runner->side_effects_dir) != 0) {
     LOGCIE_ERROR("Could not create '%s': %s", runner->side_effects_dir, strerror(errno));
     return 0;
   }
@@ -2375,35 +2681,35 @@ static void strum_discover(const char *dir, StrumFileList *list, size_t depth) {
     return;
   }
 
-  DIR *d = opendir(dir);
+  StrumDir d;
 
-  if (!d) {
+  if (!strum_dir_open(&d, dir)) {
     LOGCIE_ERROR("Failed to open directory '%s': %s", dir, strerror(errno));
     return;
   }
 
-  struct dirent *entry;
+  const char *name;
 
-  while ((entry = readdir(d)) != NULL) {
+  while ((name = strum_dir_next(&d)) != NULL) {
     // NOTE: this is also what keeps discovery out of ".side_effects".
-    if (entry->d_name[0] == '.') {
+    if (name[0] == '.') {
       continue;
     }
 
     char child[STRUM_MAX_PATH];
 
-    if (!strum_join_path(dir, entry->d_name, child, sizeof(child))) {
+    if (!strum_join_path(dir, name, child, sizeof(child))) {
       continue;
     }
 
-    struct stat st;
+    StrumPathKind kind = strum_path_kind(child, 1);
 
-    if (stat(child, &st) != 0) {
+    if (kind == STRUM_PATH_NONE) {
       LOGCIE_WARN("Could not stat '%s': %s", child, strerror(errno));
       continue;
     }
 
-    if (S_ISDIR(st.st_mode)) {
+    if (kind == STRUM_PATH_DIR) {
       strum_discover(child, list, depth + 1);
       continue;
     }
@@ -2414,7 +2720,7 @@ static void strum_discover(const char *dir, StrumFileList *list, size_t depth) {
     }
   }
 
-  closedir(d);
+  strum_dir_close(&d);
 }
 
 // NOTE: `required` separates "you asked for this and it is not there", which
@@ -2426,9 +2732,9 @@ static uint8_t strum_collect_target(const char *target, StrumFileList *list, uin
   assert(target);
   assert(list);
 
-  struct stat st;
+  StrumPathKind kind = strum_path_kind(target, 1);
 
-  if (stat(target, &st) != 0) {
+  if (kind == STRUM_PATH_NONE) {
     if (!required && errno == ENOENT) {
       LOGCIE_VERBOSE("No '%s' directory here, so there is nothing to run", target);
       return 1;
@@ -2438,7 +2744,7 @@ static uint8_t strum_collect_target(const char *target, StrumFileList *list, uin
     return 0;
   }
 
-  if (S_ISDIR(st.st_mode)) {
+  if (kind == STRUM_PATH_DIR) {
     size_t before = list->count;
 
     strum_discover(target, list, 0);
@@ -2524,7 +2830,7 @@ static uint8_t strum_color_from_name(const char *name) {
     return 0;
   }
 
-  return isatty(fileno(stdout)) ? 1 : 0;
+  return strum_is_terminal(stdout);
 }
 
 static uint8_t strum_log_filter(const void *data, Logcie_Log *log) {
@@ -2581,7 +2887,7 @@ static const char *strum_label_color(const char *label, Logcie_LogLevel level) {
 // label like NOTE cannot be expressed through it. Everything after a ':' in
 // the module is treated as a display label here, which lets a line's label be
 // chosen independently of the severity that decides whether it prints at all.
-static size_t strum_log_formatter(Logcie_Writer *writer, void *user_data, Logcie_Log log, va_list *args) {
+static size_t strum_log_formatter(Logcie_Writer *writer, void *user_data, Logcie_Log log) {
   (void)user_data;
 
   assert(writer);
@@ -2619,25 +2925,52 @@ static size_t strum_log_formatter(Logcie_Writer *writer, void *user_data, Logcie
   const char *color = strum_color ? strum_label_color(label, log.level) : "";
   const char *reset = strum_color ? LOGCIE_COLOR_RESET : "";
 
-  size_t written = 0;
-
-  written += writer->write(writer->data, "%s[%s]%s %s%-7s%s", NULL, dim, module, reset, color, tag, reset);
-
   // NOTE: anything written while a test is being captured is detail belonging
   // to that test, so it is indented here rather than at every call site.
-  if (strum_active_report) {
-    written += writer->write(writer->data, "    ", NULL);
+  char prefix[128];
+  int  prefix_len = snprintf(prefix, sizeof(prefix), "%s[%s]%s %s%-7s%s%s", dim, module, reset, color, tag, reset, strum_active_report ? "    " : "");
+
+  if (prefix_len < 0) {
+    return 0;
   }
 
-  written += writer->write(writer->data, log.msg, args);
-  written += writer->write(writer->data, "\n", NULL);
+  if ((size_t)prefix_len >= sizeof(prefix)) {
+    prefix_len = (int)sizeof(prefix) - 1;
+  }
+
+  // NOTE: logcie wants one write per line, so the line is built whole. Most
+  // fit on the stack; a long one (an escaped blob) goes to the heap.
+  char   stack_line[1024];
+  char  *line    = stack_line;
+  size_t cap     = sizeof(stack_line) - (size_t)prefix_len - 1;
+  size_t msg_len = logcie_render_message(stack_line + prefix_len, cap, &log);
+
+  if (msg_len >= cap) {
+    line = malloc((size_t)prefix_len + msg_len + 2);
+
+    if (!line) {
+      line    = stack_line;
+      msg_len = cap - 1;
+    } else {
+      logcie_render_message(line + prefix_len, msg_len + 1, &log);
+    }
+  }
+
+  memcpy(line, prefix, (size_t)prefix_len);
+  line[prefix_len + msg_len] = '\n';
+
+  size_t written = writer->write(writer->data, &log, line, (size_t)prefix_len + msg_len + 1);
+
+  if (line != stack_line) {
+    free(line);
+  }
 
   return written;
 }
 
 static Logcie_Sink strum_sink = {
   .formatter = {strum_log_formatter, NULL},
-  .writer    = {strum_log_writer, NULL},
+  .writer    = {strum_log_writer, NULL, NULL},
   .filter    = {strum_log_filter, &strum_min_level},
 };
 
@@ -2663,6 +2996,8 @@ static void strum_log_init(void) {
   strum_sink.writer.data = stdout;
   strum_color            = strum_color_from_name("auto");
 
+  // NOTE: logcie starts with a default sink of its own.
+  logcie_remove_all_sinks();
   logcie_add_sink(&strum_sink);
 }
 
@@ -2680,12 +3015,12 @@ int32_t main(int32_t argc, char **argv) {
     optly_flag_enum("color", 'c', "When to colour output", optly_enum_values("auto", "auto", "always", "never")),
     optly_flag_bool("noescape", 'n', "Do not escape blob content", .value.as_bool = false),
     optly_flag_bool("gitignore", 0, "Generate .gitignore entry for .side_effects folder", .value.as_bool = false),
-    NULL_FLAG,
+    OPTLY_NULL_FLAG,
   };
 
   OptlyPositional positionals[] = {
     optly_positional("target", "A .tspec file or a directory to search (default: " STRUM_DEFAULT_TARGET ")", .min = 0, .max = 0),
-    NULL_POSITIONAL,
+    OPTLY_NULL_POSITIONAL,
   };
 
   OptlyCommand cmd = {

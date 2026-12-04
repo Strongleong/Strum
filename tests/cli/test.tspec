@@ -1,0 +1,42 @@
+:test capital_v_prints_the_version
+:command short
+:blob executable 15
+../../out/strum
+:blob args 2
+-V
+:int return 0
+:blob stdout 0
+
+:blob stderr_contains 10
+out/strum:
+:test long_version_flag_prints_the_version
+:command long
+:blob executable 15
+../../out/strum
+:blob args 9
+--version
+:int return 0
+:blob stdout 0
+
+:blob stderr_contains 10
+out/strum:
+:test lowercase_v_is_verbose
+:command verbose
+:blob executable 15
+../../out/strum
+:blob args 42
+-v ../exit_codes/fixtures/passing.tspec.in
+:int return 0
+:blob stdout_contains 12
+VERB:  strum
+:test help_lists_capital_v_for_version
+:command help
+:blob executable 15
+../../out/strum
+:blob args 6
+--help
+:int return 0
+:blob stderr_contains 14
+  -V --version
+:blob stderr_contains 14
+  -v --verbose

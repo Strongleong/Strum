@@ -1,5 +1,5 @@
 /*
- * Logcie v1.0.0 - Logging Library (Single Header)
+ * Logcie v3.3.1 - Logging Library (Single Header)
  *
  * Description:
  *   Logcie is a lightweight, modular, single-header logging library written in C.
@@ -9,6 +9,12 @@
  * Basic usage:
  *   #define LOGCIE_IMPLEMENTATION
  *   #include "logcie.h"
+ *
+ *   Define LOGCIE_IMPLEMENTATION in exactly one translation unit -- usually a deps.c
+ *   or libs.c holding your header-only libraries. That file compiles the whole of
+ *   logcie, so logcie's own statics are in scope there: a custom formatter or writer
+ *   that wants get_logcie_level_label, the render helpers or the internal macros
+ *   belongs in that file rather than reimplementing them.
  *
  *   LOGCIE_INFO("Hello from Logcie");
  *   LOGCIE_VERBOSE("Logcie supports %s logging", "printf-style");
@@ -25,12 +31,25 @@
  *
  * Configuration macros (define before including the header):
  *   LOGCIE_MODULE                  Module name for classic macros (default "Logcie")
+ *   LOGCIE_MODULE_SEPARATOR        Module names separator for hierarchical module filtering (default '.')
+ *   LOGCIE_MAX_SINKS               Maximum capacity of logcie sinks array (default: 16)
+ *   LOGCIE_AUTOFLUSH_LEVEL         Level at and above which a log flushes its sink (default: LOGCIE_LEVEL_ERROR)
+ *   LOGCIE_AUTOFLUSH_DISABLE       Define it to switch autoflushing off entirely (default: not defined)
+ *   LOGCIE_GROUP_MAX_DEPTH         Maximum amount of nested padding groups
+ *   LOGCIE_LINE_BUFFER_SIZE        Bytes of stack buffer a line is formatted into (default: 1024)
+ *   LOGCIE_MAX_LINE                Old name for LOGCIE_LINE_BUFFER_SIZE
+ *   LOGCIE_MALLOC / LOGCIE_FREE    Allocator for lines longer than LOGCIE_LINE_BUFFER_SIZE
+ *   LOGCIE_NO_MALLOC               Never allocate; truncate long lines instead
  *   LOGCIE_DEFAULT_SINK_FORMAT     Format string for the automatic stdout sink
  *   LOGCIE_DEF                     Linkage of public functions (default extern)
  *   LOGCIE_THREAD_SAFE             Enable mutex‑based thread safety (needs pthreads)
  *   LOGCIE_ALLOW_RECURSIVE_LOGGING Allow logging from inside writers/formatters
  *   LOGCIE_PEDANTIC                Force strict C99 fallback (LOGCIE_*_VA macros)
  *   LOGCIE_COLOR_*                 ANSI escape codes per level (also logcie_set_colors)
+ *   LOGCIE_DEBUG_CHECKS            Enable internal consistency assertions
+ *
+ *   Anything named LOGCIE_INTERNAL_* is an implementation detail. It is not a
+ *   configuration point and may change in any release.
  *
  *   The library automatically defines LOGCIE_VA_LOGS when variadic macros are not
  *   available – you do not need to touch it.
@@ -38,15 +57,32 @@
  * How it works:
  *   The core of this library is `Formatter`, `Writer` and `Filter`.
  *
- *   Formatter takes a log structure and is responsible for generating a string out of it.
- *             While generating text that will be written in the log it calls Writer.
- *   Writer receives formatted strings from the Formatter and it responsible for writing them
- *          to the final destination. It can write logs to a FILE, send them to an HTTP API endpoint,
- *          or even render them on embeded displays while blinking LED with color of current log level.
- *   Filter filters out logs. Pretty much self-explanatory. We will ignore then for now scince they not finished yet.
+ *   Formatter turns a Logcie_Log into bytes. It owns the serialization: the
+ *             built-in one renders $ tokens into readable text, but a JSON or
+ *             a binary formatter is the same interface with different output.
+ *             Its user_data is whatever that formatter needs -- a token string
+ *             for logcie_token_formatter, possibly nothing for others.
+ *   Writer receives one complete formatted line per call, including the terminating
+ *          newline, and puts it somewhere. It is never handed a fragment, so a sink that
+ *          treats each call as one record -- syslog, a network endpoint, a ring buffer --
+ *          is safe. It also gets the log itself, for metadata a transport needs as a
+ *          separate value rather than as text. A NULL user_data discards, which is
+ *          /dev/null without the open().
+ *          A Writer also carries a flush, for destinations that buffer. It is given the
+ *          same user_data as write, and NULL means there is nothing to flush.
+ *   Filter decides whether a log reaches the Sink at all. See the Filters section below for the built-i
+ *          ones and how to combine them.
+ *
+ *   Three things, three names. The *format string* is what the call site wrote,
+ *   "user %s logged in". The *message* is that with its arguments applied,
+ *   "user alice logged in". The *line* is what a Formatter builds from the message
+ *   and the metadata around it, "[INFO] (app) user alice logged in".
+ *
+ *   logcie_log renders the message before any Sink runs, so log.msg is the message.
+ *   A Formatter turns it into a line; a Writer is handed that line.
  *
  *   A combination of Formatter, Writer and Filter is called a Sink.
- *   You can have as many sinks as you want. Logcie will send logs to every sinks available.
+ *   You can register up to LOGCIE_MAX_SINKS sinks. Logcie sends every log to every sink available.
  *
  *   Logcie itself is basically an array of Sinks and system of distributing logs to those Sinks.
  *
@@ -78,30 +114,34 @@
  *   It would not be that great if Logcie was just empty framework and you need to set it up by yourself,
  *   so Logcie comes with a couple of pre-defined functions:
  *
- *      - logcie_printf_writer    - built-in writer. Outputs logs in FILE* via vfprintf
- *      - logcie_printf_formatter - built-in formatter that provides rich formatting using $ tokens. Here is the list:
+ *      - logcie_file_writer     - built-in writer. Writes the formatted line to a FILE *
+ *      - logcie_file_flush      - built-in flush for it. Calls fflush on that FILE *
+ *      - logcie_token_formatter - built-in formatter that provides rich formatting using $ tokens. Here is the list:
  *                                   `$m` - Log message with printf formatting
  *                                   `$f` - Source file name
  *                                   `$x` - Line number
  *                                   `$M` - Module name
+ *                                   `$T` - Operating system thread id, empty where logcie cannot read one
  *                                   `$l` - Log level (lowercase)
  *                                   `$L` - Log level (uppercase)
  *                                   `$c` - ANSI color code for log level
  *                                   `$r` - ANSI reset color code
  *                                   `$d` - Date (YYYY-MM-DD)
  *                                   `$t` - Time (HH:MM:SS)
+ *                                   `$N` - Nanoseconds
  *                                   `$z` - Timezone offset
- *                                   `$<n - Pads with n spaces
+ *                                   `$<n - Pads the previous token or group up to n columns
+ *                                   `$(` - Start of a group for padding
+ *                                   `$)` - End of a group for padding
  *                                   `$$` - Literal dollar sign
  *
  *   Also by default, Logcie already has a Sink installed with the printf writer and formatter,
  *   so you can start using it immediately after including the library.
- *
- *   Note: When you add your first Sink using `logcie_add_sink()`, the default printf Sink is removed.
- *   You can restore it and remove your own sinks by calling `logcie_remove_all_sinks()`.
+ *   You can configure it to your liking wiht `logcie_get_default_sink()`, or remove it
+ *   with `logcie_remove_all_sinks()`, `logcie_remove_sink_by_index(0)` or `logcie_remove_sink(logcie_get_default_sink())`
  *
  * Colors:
- *   As you can see, `logcie_printf_formatter()` has support for ANSI colored output. It have
+ *   As you can see, `logcie_token_formatter()` has support for ANSI colored output. It have
  *   log level to ANSI color table to make your errors red, warnings yellow and infos blue.
  *   You can modify this table with `logcie_set_colors()`:
  *     ```c
@@ -122,8 +162,8 @@
  *
  * Memory management:
  *   This library does not manage the lifetime of Sinks or their associated resources.
- *   Ensure that any Sink you create remains valid for as long as it is in use.
- *   TIP: Just have them in main function, or in static/global scope.
+ *   A Sink must stay valid for as long as it is registered. Keeping them in main, or
+ *   in static scope, is the easy way.
  *
  * Filters:
  *   Filters allow you to control which logs are emitted to a specific Sink.
@@ -132,7 +172,7 @@
  *   A filter is a structure that consist of pointer to filtering function and
  *   a pointer to custom data that filter might want to use.
  *
- *   A filtering function is simply a function that recieves a `Logcie_Log` and returns:
+ *   A filtering function receives a `Logcie_Log` and returns:
  *     1 (true)  - to allow the log
  *     0 (false) - to suppress the log
  *
@@ -148,6 +188,9 @@
  *
  *    - logcie_filter_module_eq("module")
  *        Allows logs only from specific module (see below for learning about modules)
+ *
+ *    - logcie_filter_module_prefix_eq("module")
+ *        Allows logs only from specific module root (see below for learning about modules)
  *
  *    - logcie_filter_message_contains("text")
  *        Allows logs whose messages contains the given substring
@@ -255,6 +298,9 @@
  *   Modules can also be used in filters to selectively allow or block logs
  *   from specific parts of your application.
  *
+ *   Module names are hierarchical: "net", "net.http" and "net.http.tls" form a tree that logcie_filter_module_prefix
+ *   matches on. Redefine this before including logcie.h if '.' clashes with your naming.
+ *
  * Example:
  *   You can have sink that will format log with "[$log level$] $log message$"
  *    format to stdout, filtering out everything more verbose than LOGCIE_INFO level. At the
@@ -264,20 +310,28 @@
  *
  *     ```c
  *     // Defining our sinks
+ *     // NOTE: stdout and fopen() are not constant expressions, so a sink
+ *     //       cannot carry them in a file-scope initializer. Declare the sink
+ *     //       there and fill the writer target in at run time.
  *     Logcie_Sink stdout_sink = {
- *       .formatter = { logcie_printf_formatter, "[$L] $m" },
- *       .writer = { logcie_printf_writer, stdout },
- *       .filter = { logcie_filter_level_min, LOGCIE_LEVEL_INFO }
+ *       .formatter = { logcie_token_formatter, "[$L] $m" },
+ *       .writer = { logcie_file_writer, logcie_file_flush, NULL },
+ *       .filter = { logcie_filter_level_min_fn, LOGCIE_LEVEL_INFO }
  *     };
  *
  *     Logcie_Sink file_sink = {
- *       .formatter = { logcie_printf_formatter, "$L:$f:$x: $m ($t $d)" },
- *       .writer = { logcie_printf_writer, fopen("./log.txt", "w") },
+ *       .formatter = { logcie_token_formatter, "$L:$f:$x: $m ($t $d)" },
+ *       .writer = { logcie_file_writer, logcie_file_flush, NULL },
  *     };
  *
- *     // New sinks must be registered with `logcie_add_sink()`
- *     logcie_add_sink(&stdout_sink);
- *     logcie_add_sink(&file_sink);
+ *     int main(void) {
+ *       stdout_sink.writer.data = stdout;
+ *       file_sink.writer.data   = fopen("./log.txt", "w");
+ *
+ *       // New sinks must be registered with `logcie_add_sink()`
+ *       logcie_add_sink(&stdout_sink);
+ *       logcie_add_sink(&file_sink);
+ *     }
  *     ```
  *
  *     Now lets say you have this logs in code:
@@ -321,9 +375,9 @@
 #endif
 
 // Versioning macros
-#define LOGCIE_VERSION_MAJOR         1
-#define LOGCIE_VERSION_MINOR         0
-#define LOGCIE_VERSION_RELEASE       0
+#define LOGCIE_VERSION_MAJOR         3
+#define LOGCIE_VERSION_MINOR         3
+#define LOGCIE_VERSION_RELEASE       1
 #define LOGCIE_VERSION_NUMBER        (LOGCIE_VERSION_MAJOR * 100 * 100 + LOGCIE_VERSION_MINOR * 100 + LOGCIE_VERSION_RELEASE)
 #define LOGCIE_VERSION_FULL          LOGCIE_VERSION_MAJOR.LOGCIE_VERSION_MINOR.LOGCIE_VERSION_RELEASE
 #define LOGCIE_QUOTE(str)            #str
@@ -339,7 +393,7 @@
 #define LOGCIE_COLOR_RESET      "\x1b[0m"
 
 #ifndef LOGCIE_DEFAULT_SINK_FORMAT
-#define LOGCIE_DEFAULT_SINK_FORMAT "$c$L$r " LOGCIE_COLOR_GRAY "$f:$x$r: $m"
+#define LOGCIE_DEFAULT_SINK_FORMAT "$c$L$<6$r " LOGCIE_COLOR_GRAY "$f:$x$r: $m"
 #endif
 
 #ifdef __cplusplus
@@ -399,6 +453,113 @@ typedef enum Logcie_LogLevel {
 #endif
 
 /**
+ * @brief Character separating the levels of a module name.
+ *
+ * Module names are hierarchical: "net", "net.http" and "net.http.tls" form a
+ * tree that logcie_filter_module_prefix matches on. Redefine this before
+ * including logcie.h if '.' clashes with your naming.
+ *
+ * Example:
+ * @code
+ * #define LOGCIE_MODULE_SEPARATOR '/'
+ * #include "logcie.h"
+ * @endcode
+ */
+#ifndef LOGCIE_MODULE_SEPARATOR
+#define LOGCIE_MODULE_SEPARATOR '.'
+#endif
+
+/**
+ * @brief Maximum depth of nested padding groups
+ *
+ * Groups exceeding this limit are not tracked as separate groups.
+ * Their delimiters are consumed, their contents are rendered normally,
+ * and their contents still contribute to the width of enclosing tracked groups.
+ * Padding inside an untracked group falls back to the normal token-level behavior.
+ */
+#ifndef LOGCIE_GROUP_MAX_DEPTH
+#define LOGCIE_GROUP_MAX_DEPTH 16
+#endif
+
+/**
+ * @brief Bytes of stack buffer a log line is formatted into.
+ *
+ * A line that fits costs no allocation. Longer lines go through LOGCIE_MALLOC,
+ * or are truncated under LOGCIE_NO_MALLOC.
+ */
+#ifndef LOGCIE_LINE_BUFFER_SIZE
+#ifdef LOGCIE_MAX_LINE
+#define LOGCIE_LINE_BUFFER_SIZE LOGCIE_MAX_LINE
+#else
+#define LOGCIE_LINE_BUFFER_SIZE 1024
+#endif
+#endif
+
+/**
+ * @deprecated Use LOGCIE_LINE_BUFFER_SIZE. Defining this still works and still
+ *             wins, so no existing configuration has to change.
+ */
+#ifndef LOGCIE_MAX_LINE
+#define LOGCIE_MAX_LINE LOGCIE_LINE_BUFFER_SIZE
+#endif
+
+/**
+ * @brief Allocator used only for log lines longer than LOGCIE_LINE_BUFFER_SIZE.
+ *
+ * Define both LOGCIE_MALLOC and LOGCIE_FREE to route those rare long lines
+ * through your own allocator -- an arena, a ring buffer, a debug allocator:
+ *
+ * @code
+ * #define LOGCIE_MALLOC(size) my_arena_alloc(size)
+ * #define LOGCIE_FREE(ptr)    my_arena_free(ptr)
+ * #include "logcie.h"
+ * @endcode
+ *
+ * Define LOGCIE_NO_MALLOC to forbid allocation outright, which is what you
+ * want where dynamic allocation is banned. Lines longer than LOGCIE_LINE_BUFFER_SIZE
+ * are then truncated instead of allocated.
+ */
+#if defined(LOGCIE_MALLOC) != defined(LOGCIE_FREE)
+#error "Define both LOGCIE_MALLOC and LOGCIE_FREE, or neither"
+#endif
+
+#if !defined(LOGCIE_MALLOC) && !defined(LOGCIE_NO_MALLOC)
+#define LOGCIE_MALLOC(size) malloc(size)
+#define LOGCIE_FREE(ptr)    free(ptr)
+#endif
+
+/**
+ * @brief Maximum number of sinks that can be registered at once.
+ *
+ * Sinks live in a fixed array, so logcie never allocates. Raise this before
+ * including logcie.h if sixteen is not enough; logcie_add_sink returns 0 once
+ * the array is full.
+ */
+#ifndef LOGCIE_MAX_SINKS
+#define LOGCIE_MAX_SINKS 16
+#endif
+
+/**
+ * @brief Level at and above which a log line flushes the sink it was written to.
+ *
+ * Buffered output is the output you lose when a process dies, and the lines
+ * worth having then are the ones explaining why. Flushing from ERROR up costs
+ * a syscall on the lines you were going to read anyway.
+ *
+ * Lower it to LOGCIE_LEVEL_TRACE to flush every line, or define
+ * LOGCIE_AUTOFLUSH_DISABLE to switch it off. A sink whose writer has no flush
+ * is skipped either way.
+ */
+#ifndef LOGCIE_AUTOFLUSH_LEVEL
+#define LOGCIE_AUTOFLUSH_LEVEL LOGCIE_LEVEL_ERROR
+#endif
+
+#ifdef LOGCIE_AUTOFLUSH_DISABLE
+#undef LOGCIE_AUTOFLUSH_LEVEL
+#define LOGCIE_AUTOFLUSH_LEVEL Count_LOGCIE_LEVEL
+#endif
+
+/**
  * @brief Structure representing a single log sink (output target).
  * @see struct Logcie_Sink
  */
@@ -413,16 +574,35 @@ typedef struct Logcie_Log Logcie_Log;
 /**
  * @brief Writer function type signature
  *
- * A writer function is responsible for writing formatted log data
- * to a sink. Sink could be anything, from FILE* to a HTTP API endpoint,
- * so this is why it is a customizable function.
+ * A writer puts an already formatted line somewhere. That can be a FILE *, an
+ * HTTP endpoint, a ring buffer, or a UART on an embedded target.
  *
- * @param user_data  Data for writing logs (FILE *, API endpoint, etc.)
- * @param fmt        String to output (can be printf format string)
- * @param va         List of arguments. Can be null, and arguments can be provided as variadics
- * @return Total number of characters written to the sink by writer
+ * The log is passed alongside the bytes so a writer can reach the metadata a
+ * transport needs as a separate value rather than as text.
+ *
+ * @param user_data  Destination for this writer (FILE *, socket, ...)
+ * @param log        Metadata of the line being written
+ * @param bytes      Formatted line, including its terminating newline
+ * @param len        Number of bytes
+ * @return Number of bytes written
+ *
+ * @note One call is one complete line. A writer is never handed a fragment, so
+ *       a sink that treats each call as one record is safe.
+ * @note log->msg is the message, with its arguments already applied. `bytes` is
+ *       the line the formatter built from it -- write that. `log` is there for
+ *       metadata: level, module, timestamp, location.
  */
-typedef size_t(Logcie_WriterFn)(void *user_data, const char *fmt, va_list *va, ...);
+typedef size_t(Logcie_WriterFn)(void *user_data, const Logcie_Log *log, const char *bytes, size_t len);
+
+/**
+ * @brief Writer flush function type signature
+ *
+ * Flush is responsible for sending rest of the buffered data to its destination.
+ * It can be either calling fflush or write into a socket.
+ *
+ * @param user_data  Destination for this writer (FILE *, socket, ...)
+ */
+typedef void(Logcie_WriterFlushFn)(void *user_data);
 
 /**
  * @brief Writer struct
@@ -430,27 +610,35 @@ typedef size_t(Logcie_WriterFn)(void *user_data, const char *fmt, va_list *va, .
  * Stores writer function pointer and custom data for it
  *
  * @param write  Writer function pointer
- * @param data   Custom data for writer function
+ * @param flush  Flush function pointer, or NULL when there is nothing to flush
+ * @param data   Custom data, handed to both write and flush
  */
 typedef struct Logcie_Writer {
-  Logcie_WriterFn *write;
-  void            *data;
+  Logcie_WriterFn      *write;
+  Logcie_WriterFlushFn *flush;
+  void                 *data;
 } Logcie_Writer;
 
 /**
  * @brief Formatter function type signature.
  *
- * A formatter function is responsible for converting a Logcie_Log structure
- * into formatted output that would be written to a sink. It should call writer->write
- * with formatted chunks of log to write them to a sink.
+ * A formatter turns a Logcie_Log into bytes and hands them to the writer. It
+ * owns the serialization: logcie_token_formatter renders $ tokens into
+ * readable text, but a JSON or a binary formatter is the same interface with
+ * different output.
  *
- * @param writer     Pointer to writer (see Logcie_Writer)
- * @param user_data  Data for formatting logs (Format string, options flags, current phase of the moon, etc)
+ * @param writer     Writer to hand the finished line to
+ * @param user_data  Whatever this formatter needs. logcie_token_formatter
+ *                   reads it as a token string; another formatter may want a
+ *                   field mask, or nothing at all
  * @param log        Log to format
- * @param va         Variadic arguments that was passed to logging function (LOGCIE_INFO("message %s", "this would be in va")
- * @return Number of characters written to the sink
+ * @return Number of bytes handed to the writer
+ *
+ * @note Call writer->write once, with the whole line. A writer is allowed to
+ *       treat one call as one record, so splitting a line across calls would
+ *       break syslog and network sinks.
  */
-typedef size_t(Logcie_FormatterFn)(Logcie_Writer *writer, void *user_data, Logcie_Log log, va_list *args);
+typedef size_t(Logcie_FormatterFn)(Logcie_Writer *writer, void *user_data, Logcie_Log log);
 
 /**
  * @brief Formatter struct
@@ -529,8 +717,9 @@ typedef struct Logcie_LogLocation {
  * It is typically created by the LOGCIE_* macros and passed to formatters.
  *
  * @field level     Severity level of the log message
- * @field msg       Format string for the log message
+ * @field msg       The message: the format string with its arguments applied
  * @field time      Timestamp when the log was created
+ * @field nanos     Nanoseconds. 0 when not supported
  * @field module    Optional module name for categorizing logs
  * @field location  Source file and line number where log was called
  */
@@ -538,31 +727,28 @@ struct Logcie_Log {
   Logcie_LogLevel    level;
   const char        *msg;
   time_t             time;
+  uint32_t           nanos;
   const char        *module;
   Logcie_LogLocation location;
 };
 
-// Helper macro for constructing a log message
-#define LOGCIE_CREATE_LOG_MOD(mod, lvl, txt, f, l) \
-  (Logcie_Log) {                                   \
-    .level    = lvl,                               \
-    .msg      = txt,                               \
-    .time     = time(NULL),                        \
-    .module   = mod,                               \
-    .location = {                                  \
-      .file = f,                                   \
-      .line = l,                                   \
-    }                                              \
-  }
+#define LOGCIE_INTERNAL_CREATE_LOG(lvl, txt, f, l)          logcie_make_log(LOGCIE_MODULE, lvl, txt, f, l)
+#define LOGCIE_INTERNAL_CREATE_LOG_MOD(mod, lvl, txt, f, l) logcie_make_log(mod, lvl, txt, f, l)
 
-#define LOGCIE_CREATE_LOG(lvl, txt, f, l) LOGCIE_CREATE_LOG_MOD(LOGCIE_MODULE, lvl, txt, f, l)
-
-#ifndef PRINTF_TYPECHECK
-#if defined __has_attribute && __has_attribute(__format__)
-#define PRINTF_TYPECHECK(a, b) __attribute__((__format__(__printf__, a, b)))
+// NOTE: the __has_attribute test has to be nested. The preprocessor does not
+// short-circuit the way C does, so a compiler without __has_attribute -- MSVC
+// -- still has to make sense of the tokens on the right of the &&, and warns
+// about them.
+#ifdef __MINGW_PRINTF_FORMAT
+#define LOGCIE_INTERNAL_PRINTF_TYPE_CHECK(a, b) __attribute__((__format__(__MINGW_PRINTF_FORMAT, a, b)))
+#elif defined(__has_attribute)
+#if __has_attribute(__format__)
+#define LOGCIE_INTERNAL_PRINTF_TYPE_CHECK(a, b) __attribute__((__format__(__printf__, a, b)))
 #else
-#define PRINTF_TYPECHECK(a, b)
+#define LOGCIE_INTERNAL_PRINTF_TYPE_CHECK(a, b)
 #endif
+#else
+#define LOGCIE_INTERNAL_PRINTF_TYPE_CHECK(a, b)
 #endif
 
 /**
@@ -570,48 +756,65 @@ struct Logcie_Log {
  * These use __FILE__ and __LINE__ to capture call site.
  */
 #if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 202311L)
-#define LOGCIE_LOG_IMPL(level, msg, ...)        logcie_log(LOGCIE_CREATE_LOG(LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg __VA_OPT__(, ) __VA_ARGS__)
-#define LOGCIE_LOG_MOD(module, level, msg, ...) logcie_log(LOGCIE_CREATE_LOG_MOD(module, LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg __VA_OPT__(, ) __VA_ARGS__)
+#define LOGCIE_LOG_IMPL(level, msg, ...)        logcie_log(LOGCIE_INTERNAL_CREATE_LOG(LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg __VA_OPT__(, ) __VA_ARGS__)
+#define LOGCIE_LOG_MOD(module, level, msg, ...) logcie_log(LOGCIE_INTERNAL_CREATE_LOG_MOD(module, LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg __VA_OPT__(, ) __VA_ARGS__)
 #elif !defined(LOGCIE_PEDANTIC) && (defined(__GNUC__) || defined(__clang__))
-#define LOGCIE_LOG_IMPL(level, msg, ...)        logcie_log(LOGCIE_CREATE_LOG(LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg, ##__VA_ARGS__)
-#define LOGCIE_LOG_MOD(module, level, msg, ...) logcie_log(LOGCIE_CREATE_LOG_MOD(module, LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg, ##__VA_ARGS__)
+#define LOGCIE_LOG_IMPL(level, msg, ...)        logcie_log(LOGCIE_INTERNAL_CREATE_LOG(LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg, ##__VA_ARGS__)
+#define LOGCIE_LOG_MOD(module, level, msg, ...) logcie_log(LOGCIE_INTERNAL_CREATE_LOG_MOD(module, LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg, ##__VA_ARGS__)
+#elif !defined(LOGCIE_PEDANTIC) && defined(_MSC_VER) && defined(_MSVC_TRADITIONAL) && !_MSVC_TRADITIONAL
+// Conforming MSVC preprocessor (/Zc:preprocessor). __VA_OPT__ is available
+// there regardless of the language standard in effect.
+#define LOGCIE_LOG_IMPL(level, msg, ...)        logcie_log(LOGCIE_INTERNAL_CREATE_LOG(LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg __VA_OPT__(, ) __VA_ARGS__)
+#define LOGCIE_LOG_MOD(module, level, msg, ...) logcie_log(LOGCIE_INTERNAL_CREATE_LOG_MOD(module, LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg __VA_OPT__(, ) __VA_ARGS__)
+#elif !defined(LOGCIE_PEDANTIC) && defined(_MSC_VER)
+// Traditional MSVC preprocessor: it drops the comma before an empty
+// __VA_ARGS__, but it also hands __VA_ARGS__ to a nested macro as one glued
+// argument. LOGCIE_INTERNAL_EXPAND below forces the extra rescan that splits
+// it back apart.
+#define LOGCIE_LOG_IMPL(level, msg, ...)        logcie_log(LOGCIE_INTERNAL_CREATE_LOG(LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg, __VA_ARGS__)
+#define LOGCIE_LOG_MOD(module, level, msg, ...) logcie_log(LOGCIE_INTERNAL_CREATE_LOG_MOD(module, LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg, __VA_ARGS__)
 #else
-#define LOGCIE_LOG_IMPL(level, msg)        logcie_log(LOGCIE_CREATE_LOG(LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg)
-#define LOGCIE_LOG_MOD(module, level, msg) logcie_log(LOGCIE_CREATE_LOG_MOD(module, LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg)
+#define LOGCIE_LOG_IMPL(level, msg)        logcie_log(LOGCIE_INTERNAL_CREATE_LOG(LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg)
+#define LOGCIE_LOG_MOD(module, level, msg) logcie_log(LOGCIE_INTERNAL_CREATE_LOG_MOD(module, LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg)
 #define LOGCIE_VA_LOGS
 #endif
 
-#define LOGCIE_TRACE(...)   LOGCIE_LOG_IMPL(TRACE, __VA_ARGS__)
-#define LOGCIE_DEBUG(...)   LOGCIE_LOG_IMPL(DEBUG, __VA_ARGS__)
-#define LOGCIE_VERBOSE(...) LOGCIE_LOG_IMPL(VERBOSE, __VA_ARGS__)
-#define LOGCIE_INFO(...)    LOGCIE_LOG_IMPL(INFO, __VA_ARGS__)
-#define LOGCIE_WARN(...)    LOGCIE_LOG_IMPL(WARN, __VA_ARGS__)
-#define LOGCIE_ERROR(...)   LOGCIE_LOG_IMPL(ERROR, __VA_ARGS__)
-#define LOGCIE_FATAL(...)   LOGCIE_LOG_IMPL(FATAL, __VA_ARGS__)
+// Identity macro. On every conforming preprocessor this is a no-op; on the
+// traditional MSVC preprocessor the extra rescan is what re-splits __VA_ARGS__
+// into separate macro arguments.
+#define LOGCIE_INTERNAL_EXPAND(x) x
 
-#define LOGCIE_TRACE_MOD(mod, ...)   LOGCIE_LOG_MOD(mod, TRACE, __VA_ARGS__)
-#define LOGCIE_DEBUG_MOD(mod, ...)   LOGCIE_LOG_MOD(mod, DEBUG, __VA_ARGS__)
-#define LOGCIE_VERBOSE_MOD(mod, ...) LOGCIE_LOG_MOD(mod, VERBOSE, __VA_ARGS__)
-#define LOGCIE_INFO_MOD(mod, ...)    LOGCIE_LOG_MOD(mod, INFO, __VA_ARGS__)
-#define LOGCIE_WARN_MOD(mod, ...)    LOGCIE_LOG_MOD(mod, WARN, __VA_ARGS__)
-#define LOGCIE_ERROR_MOD(mod, ...)   LOGCIE_LOG_MOD(mod, ERROR, __VA_ARGS__)
-#define LOGCIE_FATAL_MOD(mod, ...)   LOGCIE_LOG_MOD(mod, FATAL, __VA_ARGS__)
+#define LOGCIE_TRACE(...)   LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL(TRACE, __VA_ARGS__))
+#define LOGCIE_DEBUG(...)   LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL(DEBUG, __VA_ARGS__))
+#define LOGCIE_VERBOSE(...) LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL(VERBOSE, __VA_ARGS__))
+#define LOGCIE_INFO(...)    LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL(INFO, __VA_ARGS__))
+#define LOGCIE_WARN(...)    LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL(WARN, __VA_ARGS__))
+#define LOGCIE_ERROR(...)   LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL(ERROR, __VA_ARGS__))
+#define LOGCIE_FATAL(...)   LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL(FATAL, __VA_ARGS__))
 
-#define LOGCIE_LOG(level, ...) LOGCIE_LOG_IMPL(level, __VA_ARGS__)
+#define LOGCIE_TRACE_MOD(mod, ...)   LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_MOD(mod, TRACE, __VA_ARGS__))
+#define LOGCIE_DEBUG_MOD(mod, ...)   LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_MOD(mod, DEBUG, __VA_ARGS__))
+#define LOGCIE_VERBOSE_MOD(mod, ...) LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_MOD(mod, VERBOSE, __VA_ARGS__))
+#define LOGCIE_INFO_MOD(mod, ...)    LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_MOD(mod, INFO, __VA_ARGS__))
+#define LOGCIE_WARN_MOD(mod, ...)    LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_MOD(mod, WARN, __VA_ARGS__))
+#define LOGCIE_ERROR_MOD(mod, ...)   LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_MOD(mod, ERROR, __VA_ARGS__))
+#define LOGCIE_FATAL_MOD(mod, ...)   LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_MOD(mod, FATAL, __VA_ARGS__))
+
+#define LOGCIE_LOG(level, ...) LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL(level, __VA_ARGS__))
 
 // Separate variadic logs for compilers that do not support optional variadics in macros
 #ifdef LOGCIE_VA_LOGS
-#define LOGCIE_LOG_IMPL_VA(level, msg, ...)        logcie_log(LOGCIE_CREATE_LOG(LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg, __VA_ARGS__)
-#define LOGCIE_LOG_MOD_VA(module, level, msg, ...) logcie_log(LOGCIE_CREATE_LOG_MOD(module, LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg, __VA_ARGS__)
+#define LOGCIE_LOG_IMPL_VA(level, msg, ...)        logcie_log(LOGCIE_INTERNAL_CREATE_LOG(LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg, __VA_ARGS__)
+#define LOGCIE_LOG_MOD_VA(module, level, msg, ...) logcie_log(LOGCIE_INTERNAL_CREATE_LOG_MOD(module, LOGCIE_LEVEL_##level, msg, __FILE__, __LINE__), msg, __VA_ARGS__)
 
-#define LOGCIE_TRACE_VA(...)      LOGCIE_LOG_IMPL_VA(TRACE, __VA_ARGS__)
-#define LOGCIE_DEBUG_VA(...)      LOGCIE_LOG_IMPL_VA(DEBUG, __VA_ARGS__)
-#define LOGCIE_VERBOSE_VA(...)    LOGCIE_LOG_IMPL_VA(VERBOSE, __VA_ARGS__)
-#define LOGCIE_INFO_VA(...)       LOGCIE_LOG_IMPL_VA(INFO, __VA_ARGS__)
-#define LOGCIE_WARN_VA(...)       LOGCIE_LOG_IMPL_VA(WARN, __VA_ARGS__)
-#define LOGCIE_ERROR_VA(...)      LOGCIE_LOG_IMPL_VA(ERROR, __VA_ARGS__)
-#define LOGCIE_FATAL_VA(...)      LOGCIE_LOG_IMPL_VA(FATAL, __VA_ARGS__)
-#define LOGCIE_LOG_VA(level, ...) LOGCIE_LOG_IMPL_VA(level, __VA_ARGS__)
+#define LOGCIE_TRACE_VA(...)      LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL_VA(TRACE, __VA_ARGS__))
+#define LOGCIE_DEBUG_VA(...)      LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL_VA(DEBUG, __VA_ARGS__))
+#define LOGCIE_VERBOSE_VA(...)    LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL_VA(VERBOSE, __VA_ARGS__))
+#define LOGCIE_INFO_VA(...)       LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL_VA(INFO, __VA_ARGS__))
+#define LOGCIE_WARN_VA(...)       LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL_VA(WARN, __VA_ARGS__))
+#define LOGCIE_ERROR_VA(...)      LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL_VA(ERROR, __VA_ARGS__))
+#define LOGCIE_FATAL_VA(...)      LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL_VA(FATAL, __VA_ARGS__))
+#define LOGCIE_LOG_VA(level, ...) LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL_VA(level, __VA_ARGS__))
 #endif
 
 /**
@@ -628,7 +831,19 @@ struct Logcie_Log {
  * @return Always returns 0 (reserved for future use)
  * @note This function is invoked internally by macros like LOGCIE_INFO.
  */
-LOGCIE_DEF size_t logcie_log(Logcie_Log log, const char *fmt, ...) PRINTF_TYPECHECK(2, 3);
+LOGCIE_DEF size_t logcie_log(Logcie_Log log, const char *fmt, ...) LOGCIE_INTERNAL_PRINTF_TYPE_CHECK(2, 3);
+
+/**
+ * @brief Constructor for Logcie_Log strcture
+ *
+ * @param module    Optional module name for categorizing logs
+ * @param level     Severity level of the log message
+ * @param msg       Format string for the log message
+ * @param file      Source file name where log was called
+ * @param line      Line number in source file where log was called
+ * @note this function is invoked internally by macro chain statring from macros like LOGCIE_INFO
+ */
+LOGCIE_DEF Logcie_Log logcie_make_log(const char *module, Logcie_LogLevel level, const char *msg, const char *file, uint32_t line);
 
 /**
  * @brief Gets the number of sinks currently registered in the logger.
@@ -652,14 +867,23 @@ LOGCIE_DEF size_t logcie_get_sink_count(void);
 LOGCIE_DEF Logcie_Sink *logcie_get_sink(size_t index);
 
 /**
+ * @brief Returns a pointer to the default stdout sink.
+ *
+ * Reconfigure it in place instead of registering a sink of your own.
+ *
+ * @return Pointer to the default Logcie_Sink
+ */
+LOGCIE_DEF Logcie_Sink *logcie_get_default_sink(void);
+
+/**
  * @brief Adds a new sink to the logger.
  *
- * The sink will receive all log messages that pass its minimum level and
- * filter criteria. Multiple sinks can be active simultaneously with different
- * configurations.
+ * The sink will receive all log messages that pass its filter criteria.
+ * Multiple sinks can be active simultaneously with different configurations.
  *
  * @param sink Pointer to a Logcie_Sink structure to add
- * @return 1 if sink was added, 0 otherwise
+ * @return 1 if sink was added, 0 if sink is NULL or LOGCIE_MAX_SINKS sinks
+ *         are already registered
  */
 LOGCIE_DEF uint8_t logcie_add_sink(Logcie_Sink *sink);
 
@@ -685,12 +909,11 @@ LOGCIE_DEF uint8_t logcie_remove_sink(Logcie_Sink *sink);
  * @param index Zero-based index of the sink to remove
  * @return 1 if sink was found and removed, 0 otherwise
  * @note The sink memory is not freed by this function. Caller is responsible.
- * @note Index 0 is the default stdout sink and cannot be removed
  */
 LOGCIE_DEF uint8_t logcie_remove_sink_by_index(size_t index);
 
 /**
- * @brief Removes all sinks except the default stdout sink.
+ * @brief Removes all sinks.
  *
  * Resets the logger to its initial state with only the default stdout sink.
  * Useful for cleanup or reconfiguration scenarios.
@@ -699,6 +922,14 @@ LOGCIE_DEF uint8_t logcie_remove_sink_by_index(size_t index);
  * @note File streams are not closed. Caller must close them separately.
  */
 LOGCIE_DEF void logcie_remove_all_sinks(void);
+
+/**
+ * @brief Flushes every registered sink that has a flush function.
+ *
+ * @note Call it before removing a sink. Removal does not flush, and does not
+ *       close the sink's destination.
+ */
+LOGCIE_DEF void logcie_flush(void);
 
 /**
  * @brief Default formatter using printf-style formatting and $ tokens.
@@ -719,8 +950,11 @@ LOGCIE_DEF void logcie_remove_all_sinks(void);
  * `$r` - ANSI reset color code
  * `$d` - Date (YYYY-MM-DD)
  * `$t` - Time (HH:MM:SS)
+ * `$N` - Nanoseconds
  * `$z` - Timezone offset
- * `$<n - Pads with n spaces
+ * `$<n - Pads the previous token or group up to n columns
+ * `$(` - Start of a group for padding
+ * `$)` - End of a group for padding
  * `$$` - Literal dollar sign
  *
  * @param writer     Pointer to writer (see Logcie_Writer)
@@ -729,19 +963,53 @@ LOGCIE_DEF void logcie_remove_all_sinks(void);
  * @param va         Variadic arguments that was passed to logging function (LOGCIE_INFO("message %s", "this would be in va")
  * @return Number of characters written to the sink
  */
-LOGCIE_DEF size_t logcie_printf_formatter(Logcie_Writer *writer, void *user_data, Logcie_Log log, va_list *args);
+LOGCIE_DEF size_t logcie_token_formatter(Logcie_Writer *writer, void *user_data, Logcie_Log log);
 
 /**
- * @brief Default printf writer
+ * @brief Built-in writer that appends a line to a FILE *
  *
- * This is the built-in writer that writes logs using vfprintf
+ * @param user_data  FILE * to write to, or NULL to discard
+ * @param log        Metadata of the line. Unused here, but part of the contract
+ * @param bytes      Formatted line, including its terminating newline.
+ *                   Not NUL terminated -- use len
+ * @param len        Number of bytes
+ * @return Number of bytes written, or 0 when user_data is NULL
  *
- * @param user_data  Pointer to FILE where logs would be written
- * @param fmt        String to output (can be printf format string)
- * @param va         List of arguments. Can be null, and arguments can be provided as variadics
- * @return Total number of characters written to the sink by writer
+ * @note A NULL user_data discards the line. That is the cheapest way to mute a
+ *       sink without removing it, and /dev/null without opening it. It is also
+ *       the first thing to check when a sink is unexpectedly silent: logcie
+ *       does not substitute stdout for you.
  */
-LOGCIE_DEF size_t logcie_printf_writer(void *user_data, const char *fmt, va_list *va, ...);
+LOGCIE_DEF size_t logcie_file_writer(void *user_data, const Logcie_Log *log, const char *bytes, size_t len);
+
+/**
+ * @brief Built-in flusher for build-in file wirter
+ * @see logcie_file_writer
+ *
+ * @param user_data  FILE * to write to, or NULL to discard
+ */
+LOGCIE_DEF void logcie_file_flush(void *user_data);
+
+/**
+ * @brief Copies the message into a buffer.
+ *
+ * logcie_log applies the printf arguments before any sink runs, so log->msg is
+ * already the finished message. This is how a formatter gets it, with the same
+ * contract as snprintf.
+ *
+ * @param buf   Destination buffer, or NULL when cap is 0
+ * @param cap   Capacity of buf
+ * @param log   Log whose msg is rendered
+ * @return Length the message would have, not counting the terminator, which
+ *         may exceed cap
+ *
+ * @note Like snprintf, this reports the length it wanted even when it
+ *       truncates, and (NULL, 0) sizes without writing. Prefer rendering into
+ *       a buffer you already have and retrying only if the return value did
+ *       not fit -- that costs one pass for the common line, where sizing first
+ *       always costs two.
+ */
+LOGCIE_DEF size_t logcie_render_message(char *buf, size_t cap, const Logcie_Log *log);
 
 typedef struct Logcie_FilterCombinationData {
   Logcie_Filter a;
@@ -785,6 +1053,12 @@ LOGCIE_DEF uint8_t logcie_filter_level_max_fn(const void *data, Logcie_Log *log)
 LOGCIE_DEF uint8_t logcie_filter_module_eq_fn(const void *data, Logcie_Log *log);
 
 /**
+ * @brief Filters out logs if log module prefix is equal to specified string
+ * @param data cosnt char*
+ */
+LOGCIE_DEF uint8_t logcie_filter_module_prefix_eq_fn(const void *data, Logcie_Log *log);
+
+/**
  * @brief Filters out logs if log messages contains specified string
  * @param data const char*
  */
@@ -797,22 +1071,58 @@ typedef uint8_t(Logcie_FilterCustomPredicateFn)(Logcie_Log *log);
 #ifdef __cplusplus
 #define logcie_filter_and(a, b)                                      \
   Logcie_Filter {                                                    \
-    .filter = [](const void *data, Logcie_Log *log) -> uint8_t {     \
+    [](const void *data, Logcie_Log *log) -> uint8_t {               \
       (void)data;                                                    \
       return (a).filter((a).data, log) && (b).filter((b).data, log); \
     },                                                               \
-    .data = NULL,                                                    \
+      nullptr                                                        \
   }
 
 #define logcie_filter_or(a, b)                                       \
   Logcie_Filter {                                                    \
-    .filter = [](const void *data, Logcie_Log *log) -> uint8_t {     \
+    [](const void *data, Logcie_Log *log) -> uint8_t {               \
       (void)data;                                                    \
       return (a).filter((a).data, log) || (b).filter((b).data, log); \
     },                                                               \
-    .data = NULL,                                                    \
+      nullptr,                                                       \
   }
-#else
+
+#define logcie_filter_not(f)                           \
+  Logcie_Filter {                                      \
+    [](const void *data, Logcie_Log *log) -> uint8_t { \
+      (void)data;                                      \
+      return (uint8_t)!(f).filter((f).data, log);      \
+    },                                                 \
+      nullptr                                          \
+  }
+
+#define logcie_filter_level_min(level)                                                        \
+  Logcie_Filter {                                                                             \
+    logcie_filter_level_min_fn, reinterpret_cast<const void *>(static_cast<uintptr_t>(level)) \
+  }
+
+#define logcie_filter_level_max(level)                                                        \
+  Logcie_Filter {                                                                             \
+    logcie_filter_level_max_fn, reinterpret_cast<const void *>(static_cast<uintptr_t>(level)) \
+  }
+
+#define logcie_filter_module_eq(module)  \
+  Logcie_Filter {                        \
+    logcie_filter_module_eq_fn, (module) \
+  }
+
+#define logcie_filter_module_prefix_eq(prefix)  \
+  Logcie_Filter {                               \
+    logcie_filter_module_prefix_eq_fn, (prefix) \
+  }
+
+#define logcie_filter_message_contains(substr)  \
+  Logcie_Filter {                               \
+    logcie_filter_message_contains_fn, (substr) \
+  }
+
+#else  // __cplusplus
+
 #define logcie_filter_and(a, b)                         \
   ((Logcie_Filter){                                     \
     .filter = logcie_filter_and_fn,                     \
@@ -824,12 +1134,11 @@ typedef uint8_t(Logcie_FilterCustomPredicateFn)(Logcie_Log *log);
     .filter = logcie_filter_or_fn,                      \
     .data   = &(Logcie_FilterCombinationData){(a), (b)} \
   })
-#endif
 
 #define logcie_filter_not(f)        \
   ((Logcie_Filter){                 \
     .filter = logcie_filter_not_fn, \
-    .data   = &f                    \
+    .data   = &(f)                  \
   })
 
 #define logcie_filter_level_min(level)    \
@@ -850,11 +1159,18 @@ typedef uint8_t(Logcie_FilterCustomPredicateFn)(Logcie_Log *log);
     .data   = (module)                    \
   })
 
+#define logcie_filter_module_prefix_eq(prefix)   \
+  ((Logcie_Filter){                              \
+    .filter = logcie_filter_module_prefix_eq_fn, \
+    .data   = (prefix)                           \
+  })
+
 #define logcie_filter_message_contains(substr)   \
   ((Logcie_Filter){                              \
     .filter = logcie_filter_message_contains_fn, \
     .data   = (substr)                           \
   })
+#endif  // __cplusplus
 
 /**
  * @brief Allows customization of log level colors. Must be array of size Count_LOGCIE_LEVEL.
@@ -883,35 +1199,37 @@ LOGCIE_DEF void logcie_set_colors(const char **colors);
 #ifdef LOGCIE_IMPLEMENTATION
 
 #include <assert.h>
+
+#ifdef LOGCIE_MALLOC
 #include <stdlib.h>
-
-#ifndef _LOGCIE_ASSERT
-#define _LOGCIE_ASSERT(bool, msg) assert(bool &&msg)
 #endif
 
-#ifdef _LOGCIE_DEBUG
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+#ifndef LOGCIE_INTERNAL_ASSERT
+#define LOGCIE_INTERNAL_ASSERT(bool, msg) assert(bool &&msg)
+#endif
+
+#ifdef LOGCIE_DEBUG_CHECKS
 #if __STDC_VERSION__ >= 201112L  // Check for C11 support
-#define _LOGCIE_DEBUG_ASSERT(bool, msg) static_assert(bool, msg)
+#define LOGCIE_INTERNAL_DEBUG_ASSERT(bool, msg) static_assert(bool, msg)
 #else
-#define _LOGCIE_DEBUG_ASSERT(bool, msg) _LOGCIE_ASSERT(bool, msg)
+#define LOGCIE_INTERNAL_DEBUG_ASSERT(bool, msg) LOGCIE_INTERNAL_ASSERT(bool, msg)
 #endif
 #else
-#define _LOGCIE_DEBUG_ASSERT(bool, msg)
-#endif
-
-#ifndef _LOGCIE_ARR_LEN
-#define _LOGCIE_ARR_LEN(array) ((int)sizeof(array) / (int)sizeof((array)[0]))
+#define LOGCIE_INTERNAL_DEBUG_ASSERT(bool, msg)
 #endif
 
 #ifndef LOGCIE_THREAD_SAFE
-#define LOGCIE_MUTEX_DECLARE(name)
+#define LOGCIE_MUTEX_DECLARE(name) struct logcie_unused_##name  // NOTE: To fix dangling `;`
 #define LOGCIE_MUTEX_INIT(m)
 #define LOGCIE_MUTEX_DESTROY(m)
 #define LOGCIE_MUTEX_LOCK(m)
 #define LOGCIE_MUTEX_UNLOCK(m)
 #else
 #if defined(_WIN32)
-#include <windows.h>
 #define LOGCIE_MUTEX_DECLARE(name) SRWLOCK name = SRWLOCK_INIT
 #define LOGCIE_MUTEX_INIT(m)
 #define LOGCIE_MUTEX_DESTROY(m)
@@ -942,6 +1260,98 @@ LOGCIE_MUTEX_DECLARE(logcie_mutex);
 
 static LOGCIE_THREAD_LOCAL int logcie_log_depth = 0;
 
+// NOTE: whatever the operating system calls a thread, so a log line can be
+// matched against a thread in top, gdb or a journal. Every platform spells it
+// differently and the type differs too, so it is normalised to one width.
+//
+// NOTE: on glibc, syscall() is declared unless the dialect is strict -- gcc's
+// default and -std=gnu11 define _DEFAULT_SOURCE, -std=c99 does not. Under a
+// strict dialect $T is empty until the program defines _DEFAULT_SOURCE or
+// _GNU_SOURCE itself, the way an example already does for $N.
+#if defined(_WIN32)
+#define LOGCIE_INTERNAL_THREAD_ID() ((unsigned long long)GetCurrentThreadId())
+#elif defined(__APPLE__) && (defined(_DARWIN_C_SOURCE) || (defined(__DARWIN_C_LEVEL) && __DARWIN_C_LEVEL >= 900000L))
+#define LOGCIE_INTERNAL_THREAD_ID() logcie_darwin_thread_id()
+#include <pthread.h>
+#elif defined(__linux__) && (defined(_GNU_SOURCE) || defined(_DEFAULT_SOURCE) || defined(_BSD_SOURCE))
+#include <sys/syscall.h>
+#include <unistd.h>
+#define LOGCIE_INTERNAL_THREAD_ID() ((unsigned long long)syscall(SYS_gettid))
+#elif defined(__FreeBSD__)
+#include <pthread_np.h>
+#define LOGCIE_INTERNAL_THREAD_ID() ((unsigned long long)pthread_getthreadid_np())
+#elif defined(__OpenBSD__)
+#include <unistd.h>
+#define LOGCIE_INTERNAL_THREAD_ID() ((unsigned long long)getthrid())
+#elif defined(__NetBSD__)
+#include <lwp.h>
+#define LOGCIE_INTERNAL_THREAD_ID() ((unsigned long long)_lwp_self())
+#endif
+
+#ifdef LOGCIE_INTERNAL_THREAD_ID
+
+#if defined(__APPLE__) && (defined(_DARWIN_C_SOURCE) || (defined(__DARWIN_C_LEVEL) && __DARWIN_C_LEVEL >= 900000L))
+static unsigned long long logcie_darwin_thread_id(void) {
+  uint64_t id = 0;
+
+  pthread_threadid_np(NULL, &id);
+  return (unsigned long long)id;
+}
+#endif
+
+// NOTE: zero means not fetched yet.
+static LOGCIE_THREAD_LOCAL unsigned long long logcie_thread_id = 0;
+
+static inline unsigned long long logcie_current_thread_id(void) {
+  if (logcie_thread_id == 0) {
+    logcie_thread_id = LOGCIE_INTERNAL_THREAD_ID();
+  }
+
+  return logcie_thread_id;
+}
+
+#endif  // LOGCIE_INTERNAL_THREAD_ID
+
+// NOTE: localtime and gmtime hand back a pointer into storage shared across the
+// process, so two threads formatting at once can read a struct the other is
+// rewriting. That buffer lives in libc, so no lock held here can protect it --
+// the reentrant form is the only fix. Use it wherever one is exposed, and copy
+// out of the shared buffer only where strict ISO C leaves nothing else.
+//
+// NOTE: these zero the result first, so a failing conversion yields a
+// deterministic wrong date rather than whatever was on the stack.
+static void logcie_localtime(const time_t *t, struct tm *out) {
+  memset(out, 0, sizeof(*out));
+
+#if defined(_WIN32)
+  localtime_s(out, t);
+#elif defined(_POSIX_C_SOURCE) || defined(_DEFAULT_SOURCE) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+  localtime_r(t, out);
+#else
+  struct tm *shared = localtime(t);
+
+  if (shared != NULL) {
+    *out = *shared;
+  }
+#endif
+}
+
+static void logcie_gmtime(const time_t *t, struct tm *out) {
+  memset(out, 0, sizeof(*out));
+
+#if defined(_WIN32)
+  gmtime_s(out, t);
+#elif defined(_POSIX_C_SOURCE) || defined(_DEFAULT_SOURCE) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+  gmtime_r(t, out);
+#else
+  struct tm *shared = gmtime(t);
+
+  if (shared != NULL) {
+    *out = *shared;
+  }
+#endif
+}
+
 static const char *logcie_level_label[] = {
   "trace",
   "debug",
@@ -953,8 +1363,8 @@ static const char *logcie_level_label[] = {
 };
 
 static inline const char *get_logcie_level_label(Logcie_LogLevel level) {
-  _LOGCIE_DEBUG_ASSERT(Count_LOGCIE_LEVEL == 7, "Forgot to update get_logcie_level_label, you dummy dumb fuck");
-  _LOGCIE_ASSERT(level < Count_LOGCIE_LEVEL, "Unexpected log level");
+  LOGCIE_INTERNAL_DEBUG_ASSERT(Count_LOGCIE_LEVEL == 7, "Forgot to update get_logcie_level_label, you dummy dumb fuck");
+  LOGCIE_INTERNAL_ASSERT(level < Count_LOGCIE_LEVEL, "Unexpected log level");
   return logcie_level_label[level];
 }
 
@@ -969,8 +1379,8 @@ static const char *logcie_level_label_upper[] = {
 };
 
 static inline const char *get_logcie_level_label_upper(Logcie_LogLevel level) {
-  _LOGCIE_DEBUG_ASSERT(Count_LOGCIE_LEVEL == 7, "Forgot to update get_logcie_level_label, you dummy dumb fuck");
-  _LOGCIE_ASSERT(level < Count_LOGCIE_LEVEL, "Unexpected log level");
+  LOGCIE_INTERNAL_DEBUG_ASSERT(Count_LOGCIE_LEVEL == 7, "Forgot to update get_logcie_level_label, you dummy dumb fuck");
+  LOGCIE_INTERNAL_ASSERT(level < Count_LOGCIE_LEVEL, "Unexpected log level");
   return logcie_level_label_upper[level];
 }
 
@@ -993,7 +1403,8 @@ void logcie_set_colors(const char **colors) {
     // If compiled with -fsanitize=address and colors array is wrong it will crash
     // If it is compiled without -fsanitize=address then color would be NULL (I hope)
     const char *color = colors[Count_LOGCIE_LEVEL - 1];
-    _LOGCIE_ASSERT(color != NULL, "Size of array of colors in logcie_set_colors is not equal to Count_LOGCIE_LEVEL");
+    LOGCIE_INTERNAL_ASSERT(color != NULL, "Size of array of colors in logcie_set_colors is not equal to Count_LOGCIE_LEVEL");
+    (void)color;
     logcie_level_color = colors;
   } else {
     logcie_level_color = logcie_default_level_color;
@@ -1003,41 +1414,43 @@ void logcie_set_colors(const char **colors) {
 }
 
 static inline const char *get_logcie_level_color(Logcie_LogLevel level) {
-  _LOGCIE_DEBUG_ASSERT(Count_LOGCIE_LEVEL == 7, "Forgot to update get_logcie_level_label, you dummy dumb fuck");
-  _LOGCIE_ASSERT(level < Count_LOGCIE_LEVEL, "Unexpected log level");
+  LOGCIE_INTERNAL_DEBUG_ASSERT(Count_LOGCIE_LEVEL == 7, "Forgot to update get_logcie_level_label, you dummy dumb fuck");
+  LOGCIE_INTERNAL_ASSERT(level < Count_LOGCIE_LEVEL, "Unexpected log level");
   return logcie_level_color[level];
 }
 
+// NOTE: positional, not designated. C++ has no designated initializers before
+// C++20, so a designated one here makes the header unusable as C++ under
+// -pedantic on every earlier standard.
 static Logcie_Sink default_stdout_sink = {
-  .formatter = {logcie_printf_formatter, (void *)("$c$L$<6$r " LOGCIE_COLOR_GRAY "$f:$x$r: $m")},
-  .writer    = {logcie_printf_writer, NULL},
-  .filter    = {NULL, NULL},
+  {logcie_token_formatter, (void *)(LOGCIE_DEFAULT_SINK_FORMAT)},
+  {logcie_file_writer, logcie_file_flush, NULL},
+  {NULL, NULL},
 };
 
-static Logcie_Sink *default_stdout_sink_ptr = &default_stdout_sink;
-
-#if defined(__has_attribute) && __has_attribute(constructor)
-#define __L_ATTR_CONSTRUCT
+#ifdef __has_attribute
+#if __has_attribute(constructor)
+#define LOGCIE_INTERNAL_HAS_CONSTRUCTOR
+#endif
 #endif
 
-#ifdef __L_ATTR_CONSTRUCT
+#ifdef LOGCIE_INTERNAL_HAS_CONSTRUCTOR
 __attribute__((constructor)) void init_default_stdout_sink(void) {
   default_stdout_sink.writer.data = stdout;
 }
 #endif
 
 typedef struct Logcie_Logger {
-  Logcie_Sink **sinks;
-  size_t        sinks_len;
-  size_t        sinks_cap;
+  Logcie_Sink *sinks[LOGCIE_MAX_SINKS];
+  size_t       sinks_len;
 } Logcie_Logger;
 
-// INFO: By default there is one default sink to allow logging right
-//       after includnig Logcie without initializing anything
+// NOTE: positional, not designated. C++ has no designated initializers before
+// C++20, so a designated one here makes the header unusable as C++ under
+// -pedantic on every earlier standard.
 static Logcie_Logger logcie = {
-  .sinks     = &default_stdout_sink_ptr,
-  .sinks_len = 1,
-  .sinks_cap = 1,
+  {&default_stdout_sink},
+  1,
 };
 
 size_t logcie_get_sink_count(void) {
@@ -1060,6 +1473,10 @@ Logcie_Sink *logcie_get_sink(size_t index) {
   return logcie.sinks[index];
 }
 
+LOGCIE_DEF Logcie_Sink *logcie_get_default_sink(void) {
+  return &default_stdout_sink;
+}
+
 uint8_t logcie_add_sink(Logcie_Sink *sink) {
   LOGCIE_MUTEX_LOCK(logcie_mutex);
 
@@ -1068,20 +1485,15 @@ uint8_t logcie_add_sink(Logcie_Sink *sink) {
     return 0;
   }
 
-#ifndef __L_ATTR_CONSTRUCT
-  if (sink->writer.data == NULL)
+#ifndef LOGCIE_INTERNAL_HAS_CONSTRUCTOR
+  if (sink == &default_stdout_sink && sink->writer.data == NULL) {
     sink->writer.data = stdout;
+  }
 #endif
 
-  if (logcie.sinks_cap == 1) {
-    logcie.sinks_cap = 8;
-    logcie.sinks_len = 0;
-    logcie.sinks     = (Logcie_Sink **)malloc(sizeof(*logcie.sinks) * logcie.sinks_cap);
-  }
-
-  if (logcie.sinks_cap == logcie.sinks_len) {
-    logcie.sinks_cap *= 2;
-    logcie.sinks = (Logcie_Sink **)realloc(logcie.sinks, sizeof(*logcie.sinks) * logcie.sinks_cap);
+  if (logcie.sinks_len >= LOGCIE_MAX_SINKS) {
+    LOGCIE_MUTEX_UNLOCK(logcie_mutex);
+    return 0;
   }
 
   logcie.sinks[logcie.sinks_len] = sink;
@@ -1096,10 +1508,6 @@ static uint8_t logcie_remove_sink_by_index_locked(size_t index) {
     return 0;
   }
 
-  if (logcie.sinks_cap == 1 && index == 0) {
-    return 0;
-  }
-
   for (size_t i = index; i < logcie.sinks_len - 1; i++) {
     logcie.sinks[i] = logcie.sinks[i + 1];
   }
@@ -1109,10 +1517,6 @@ static uint8_t logcie_remove_sink_by_index_locked(size_t index) {
 }
 
 uint8_t logcie_remove_sink(Logcie_Sink *sink) {
-  if (sink == &default_stdout_sink) {
-    return 0;  // unreachable
-  }
-
   LOGCIE_MUTEX_LOCK(logcie_mutex);
 
   for (size_t i = 0; i < logcie.sinks_len; i++) {
@@ -1136,14 +1540,55 @@ uint8_t logcie_remove_sink_by_index(size_t index) {
 
 void logcie_remove_all_sinks(void) {
   LOGCIE_MUTEX_LOCK(logcie_mutex);
+  logcie.sinks_len = 0;
+  LOGCIE_MUTEX_UNLOCK(logcie_mutex);
+}
 
-  if (logcie.sinks_cap > 1) {
-    free(logcie.sinks);
-    logcie.sinks_cap = 1;
-    logcie.sinks_len = 1;
-    logcie.sinks     = &default_stdout_sink_ptr;
+static void logcie_flush_locked(void) {
+  for (size_t i = 0; i < logcie.sinks_len; i++) {
+    Logcie_WriterFlushFn *flusher = logcie.sinks[i]->writer.flush;
+
+    if (flusher) {
+      flusher(logcie.sinks[i]->writer.data);
+    }
+  }
+}
+
+LOGCIE_DEF void logcie_flush(void) {
+  if (logcie_log_depth > 0) {
+    // Already locked
+    logcie_flush_locked();
+    return;
   }
 
+  LOGCIE_MUTEX_LOCK(logcie_mutex);
+  logcie_flush_locked();
+  LOGCIE_MUTEX_UNLOCK(logcie_mutex);
+}
+
+// NOTE: the lock and the recursion guard live here, together, so nothing can
+// hold one without the other. logcie_flush reads the depth to tell whether it
+// already owns logcie_mutex.
+static void logcie_run_sinks(Logcie_Log log) {
+  LOGCIE_MUTEX_LOCK(logcie_mutex);
+  logcie_log_depth++;
+
+  for (size_t i = 0; i < logcie.sinks_len; i++) {
+    Logcie_Sink *sink = logcie.sinks[i];
+    LOGCIE_INTERNAL_ASSERT(sink && sink->formatter.format, "Sink have no formatter");
+
+    if (sink->filter.filter && !sink->filter.filter(sink->filter.data, &log)) {
+      continue;
+    }
+
+    sink->formatter.format(&sink->writer, sink->formatter.data, log);
+
+    if (log.level >= LOGCIE_AUTOFLUSH_LEVEL && sink->writer.flush) {
+      sink->writer.flush(sink->writer.data);
+    }
+  }
+
+  logcie_log_depth--;
   LOGCIE_MUTEX_UNLOCK(logcie_mutex);
 }
 
@@ -1152,61 +1597,176 @@ size_t logcie_log(Logcie_Log log, const char *fmt, ...) {
   if (logcie_log_depth > 0) {
     return 0;
   }
-
-  logcie_log_depth++;
 #endif
-
-  LOGCIE_MUTEX_LOCK(logcie_mutex);
 
   va_list args;
   va_start(args, fmt);
 
-  log.msg = fmt;
+  // NOTE: rendered here, once, because a va_list cannot outlive this call.
+  // Every sink is handed the message rather than the format string.
+  char    stack_msg[LOGCIE_LINE_BUFFER_SIZE];
+  char   *heap_msg = NULL;
+  va_list attempt;
 
-  for (size_t i = 0; i < logcie.sinks_len; i++) {
-    Logcie_Sink *sink = logcie.sinks[i];
-    _LOGCIE_ASSERT(sink && sink->formatter.format, "Sink have no formatter");
+  va_copy(attempt, args);
+  int32_t rendered = vsnprintf(stack_msg, sizeof(stack_msg), fmt, attempt);
+  va_end(attempt);
 
-    if (sink->filter.filter && !sink->filter.filter(sink->filter.data, &log)) {
-      continue;
+  size_t needed = rendered > 0 ? (size_t)rendered : 0;
+
+  if (needed < sizeof(stack_msg)) {
+    log.msg = stack_msg;
+  } else {
+#ifdef LOGCIE_MALLOC
+    heap_msg = (char *)LOGCIE_MALLOC(needed + 1);
+
+    if (heap_msg != NULL) {
+      va_copy(attempt, args);
+      vsnprintf(heap_msg, needed + 1, fmt, attempt);
+      va_end(attempt);
     }
+#endif
 
-    va_list args_copy;
-    va_copy(args_copy, args);
-
-    sink->formatter.format(&sink->writer, sink->formatter.data, log, &args_copy);
-
-    va_end(args_copy);
+    // NOTE: no allocator, or none available: the message keeps what fit.
+    log.msg = heap_msg != NULL ? heap_msg : stack_msg;
   }
 
-  LOGCIE_MUTEX_UNLOCK(logcie_mutex);
+  logcie_run_sinks(log);
 
-#ifndef LOGCIE_ALLOW_RECURSIVE_LOGGING
-  logcie_log_depth--;
+#ifdef LOGCIE_MALLOC
+  if (heap_msg != NULL) {
+    LOGCIE_FREE(heap_msg);
+  }
 #endif
 
   va_end(args);
   return 0;
 }
 
-size_t logcie_printf_formatter(Logcie_Writer *writer, void *data, Logcie_Log log, va_list *args) {
-  const char *fmt = (const char *)data;
-  _LOGCIE_ASSERT(writer, "Sink have no writer");
-  _LOGCIE_ASSERT(writer->data, "printf sink have nowhere to print");
+LOGCIE_DEF Logcie_Log logcie_make_log(const char *module, Logcie_LogLevel level, const char *msg, const char *file, uint32_t line) {
+  Logcie_Log log;
 
-  size_t output_len = 0;
-  size_t last_len   = 0;
+  log.module        = module;
+  log.level         = level;
+  log.msg           = msg;
+  log.location.file = file;
+  log.location.line = line;
+  log.time          = 0;
+  log.nanos         = 0;
 
-  // NOTE: time functions are safe if formatter is called from logcie_log
-  struct tm local_tm = *localtime(&log.time);
-  struct tm utc_tm   = *gmtime(&log.time);
+#if defined(TIME_UTC)
+  struct timespec ts;
 
-  int32_t local_hours = local_tm.tm_hour;
-  int32_t timediff    = (int32_t)difftime(mktime(&local_tm), mktime(&utc_tm)) / 3600;
+  if (timespec_get(&ts, TIME_UTC) == TIME_UTC) {
+    log.time  = ts.tv_sec;
+    log.nanos = (uint32_t)ts.tv_nsec;
+  }
+#elif defined(CLOCK_REALTIME)
+  struct timespec ts;
+
+  if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
+    log.time  = ts.tv_sec;
+    log.nanos = (uint32_t)ts.tv_nsec;
+  }
+#else
+  log.time  = time(NULL);
+  log.nanos = 0;
+#endif
+
+  return log;
+}
+
+// NOTE: appends one token and keeps `needed` as the length the whole line
+// would have, fitted or not. snprintf reports that length even when it
+// truncates, which is what lets one pass both render and measure -- there is
+// no separate sizing walk over the format string to keep in sync.
+//
+// NOTE: the offset is clamped to cap before the pointer arithmetic. Forming
+// buf + needed past the end of the buffer is undefined even without a
+// dereference, and once needed reaches cap a size of 0 makes snprintf write
+// nothing while still returning the length it wanted.
+#define LOGCIE_INTERNAL_EMIT(...)                                 \
+  do {                                                            \
+    size_t  off_ = needed < cap ? needed : cap;                   \
+    int32_t n_   = snprintf(buf + off_, cap - off_, __VA_ARGS__); \
+    last_len     = n_ > 0 ? (size_t)n_ : 0;                       \
+    needed += last_len;                                           \
+  } while (0)
+
+/**
+ * @brief Copies the message into a buffer.
+ *
+ * @return Length the message would have, which may exceed cap
+ */
+LOGCIE_DEF size_t logcie_render_message(char *buf, size_t cap, const Logcie_Log *log) {
+  // NOTE: (NULL, 0) is a legal sizing call, exactly as it is for snprintf, so
+  // buf is deliberately not checked.
+  LOGCIE_INTERNAL_ASSERT((cap == 0 || buf), "Render buffer is missing");
+  LOGCIE_INTERNAL_ASSERT(log, "Log is missing");
+
+  size_t len = log->msg ? strlen(log->msg) : 0;
+
+  if (cap > 0) {
+    size_t fit = len < cap ? len : cap - 1;
+
+    memcpy(buf, log->msg, fit);
+    buf[fit] = '\0';
+  }
+
+  return len;
+}
+
+// NOTE: renders the whole line and returns the length it would have had. A
+// return value >= cap means it was truncated, and the caller decides whether
+// to retry on a bigger buffer or accept the truncation.
+static size_t logcie_render_tokens(char *buf, size_t cap, const char *fmt, const Logcie_Log *log) {
+  LOGCIE_INTERNAL_ASSERT(buf, "Render buffer is missing");
+  LOGCIE_INTERNAL_ASSERT(cap > 0, "Render buffer has no capacity");
+
+  size_t  needed         = 0;
+  size_t  last_len       = 0;
+  size_t  group_depth    = 0;
+  uint8_t group_overflow = 0;
+
+  size_t group_lens[LOGCIE_GROUP_MAX_DEPTH] = {0};
+
+  // NOTE: the timestamp is captured at the call site, in
+  // LOGCIE_INTERNAL_CREATE_LOG. This is only the conversion of that instant
+  // into fields, and a format with no $d, $t or $z should not pay for it.
+
+#ifdef __cplusplus
+  struct tm local_tm = {};
+  struct tm utc_tm   = {};
+#else
+  struct tm local_tm = {0};
+  struct tm utc_tm   = {0};
+#endif
+
+  int32_t local_hours = 0;
+  int32_t timediff    = 0;
+  uint8_t time_ready  = 0;
+
+  // NOTE: the time functions are safe here because the formatter only runs
+  // from logcie_log, which holds the lock when LOGCIE_THREAD_SAFE is on.
+#define LOGCIE_INTERNAL_ENSURE_TIME()                                             \
+  do {                                                                            \
+    if (!time_ready) {                                                            \
+      logcie_localtime(&log->time, &local_tm);                                    \
+      logcie_gmtime(&log->time, &utc_tm);                                         \
+      local_hours = local_tm.tm_hour;                                             \
+      timediff    = (int32_t)difftime(mktime(&local_tm), mktime(&utc_tm)) / 3600; \
+      time_ready  = 1;                                                            \
+    }                                                                             \
+  } while (0)
 
   while (*fmt != '\0') {
     if (*fmt != '$') {
-      output_len += writer->write(writer->data, "%c", NULL, *fmt);
+      LOGCIE_INTERNAL_EMIT("%c", *fmt);
+
+      for (size_t i = 0; i < group_depth; i++) {
+        group_lens[i]++;
+      }
+
       fmt++;
       continue;
     }
@@ -1217,138 +1777,249 @@ size_t logcie_printf_formatter(Logcie_Writer *writer, void *data, Logcie_Log log
       break;
     }
 
-    switch (*fmt) {
-      case '$':
-        last_len = writer->write(writer->data, "$", NULL);
+    const char   token         = *fmt;
+    const size_t emited_before = needed;
+
+    switch (token) {
+      case '$': LOGCIE_INTERNAL_EMIT("$"); break;
+      case 'l': LOGCIE_INTERNAL_EMIT("%s", get_logcie_level_label(log->level)); break;
+      case 'L': LOGCIE_INTERNAL_EMIT("%s", get_logcie_level_label_upper(log->level)); break;
+      case 'c': LOGCIE_INTERNAL_EMIT("%s", get_logcie_level_color(log->level)); break;
+      case 'r': LOGCIE_INTERNAL_EMIT("%s", LOGCIE_COLOR_RESET); break;
+      case 'N': LOGCIE_INTERNAL_EMIT("%09u", log->nanos); break;
+      case 'f': LOGCIE_INTERNAL_EMIT("%s", log->location.file ? log->location.file : ""); break;
+      case 'x': LOGCIE_INTERNAL_EMIT("%u", log->location.line); break;
+      case 'M': LOGCIE_INTERNAL_EMIT("%s", log->module ? log->module : ""); break;
+
+#ifdef LOGCIE_INTERNAL_THREAD_ID
+      case 'T': LOGCIE_INTERNAL_EMIT("%llu", logcie_current_thread_id()); break;
+#else
+      case 'T': break;
+#endif
+
+      case 'm': {
+        size_t off = needed < cap ? needed : cap;
+
+        last_len = logcie_render_message(buf + off, cap - off, log);
+        needed += last_len;
         break;
-      case 'm':
-        last_len = writer->write(writer->data, log.msg, args);
-        break;
-      case 'l':
-        last_len = writer->write(writer->data, "%s", NULL, get_logcie_level_label(log.level));
-        break;
-      case 'L':
-        last_len = writer->write(writer->data, "%s", NULL, get_logcie_level_label_upper(log.level));
-        break;
-      case 'c':
-        last_len = writer->write(writer->data, "%s", NULL, get_logcie_level_color(log.level));
-        break;
-      case 'r':
-        last_len = writer->write(writer->data, LOGCIE_COLOR_RESET, NULL);
-        break;
+      }
+
       case 'd':
-        last_len = writer->write(writer->data, "%d-%02d-%02d", NULL, local_tm.tm_year + 1900, local_tm.tm_mon + 1, local_tm.tm_mday);
+        LOGCIE_INTERNAL_ENSURE_TIME();
+        LOGCIE_INTERNAL_EMIT("%d-%02d-%02d", local_tm.tm_year + 1900, local_tm.tm_mon + 1, local_tm.tm_mday);
         break;
+
       case 't':
-        last_len = writer->write(writer->data, "%02d:%02d:%02d", NULL, local_hours, local_tm.tm_min, local_tm.tm_sec);
+        LOGCIE_INTERNAL_ENSURE_TIME();
+        LOGCIE_INTERNAL_EMIT("%02d:%02d:%02d", local_hours, local_tm.tm_min, local_tm.tm_sec);
         break;
+
       case 'z':
-        last_len = writer->write(writer->data, "%+d", NULL, timediff);
+        LOGCIE_INTERNAL_ENSURE_TIME();
+        LOGCIE_INTERNAL_EMIT("%+d", timediff);
         break;
-      case 'f':
-        last_len = writer->write(writer->data, "%s", NULL, log.location.file);
-        break;
-      case 'x':
-        last_len = writer->write(writer->data, "%u", NULL, log.location.line);
-        break;
-      case 'M':
-        last_len = writer->write(writer->data, "%s", NULL, log.module ? log.module : "");
-        break;
+
       case '<': {
         fmt++;
         uint16_t target = 0;
 
         while (*fmt >= '0' && *fmt <= '9') {
-          target = target * 10 + (*fmt - '0');
+          target = (uint16_t)(target * 10 + (uint16_t)(*fmt - '0'));
           fmt++;
         }
 
-        int16_t pad = target - last_len - 1;
+        // NOTE: signed on both sides. target is uint16_t and last_len is
+        // size_t, so an unsigned subtraction wraps when the previous token is
+        // already wider than the target.
+        int32_t pad = (int32_t)target - (int32_t)last_len;
 
         if (pad > 0) {
-          last_len = writer->write(writer->data, "%*s", NULL, pad, "");
+          LOGCIE_INTERNAL_EMIT("%*s", pad, "");
+        } else {
+          // NOTE: nothing was written, so the previous token's length must not
+          // survive into the next $<n.
+          last_len = 0;
         }
 
         fmt--;
         break;
       }
+
+      case '(': {
+        if (group_overflow || group_depth == LOGCIE_GROUP_MAX_DEPTH) {
+          group_overflow++;
+        } else {
+          group_lens[group_depth++] = 0;
+        }
+        break;
+      }
+
+      case ')': {
+        if (group_overflow) {
+          group_overflow--;
+        } else if (group_depth > 0) {
+          last_len = group_lens[--group_depth];
+        }
+        break;
+      }
+
       default:
         fprintf(stderr, "%sWARN: unknown format sequence '$%c'. Skipping...\n" LOGCIE_COLOR_RESET, get_logcie_level_color(LOGCIE_LEVEL_WARN), *fmt);
         break;
     }
 
-    output_len += last_len;
+    // NOTE: color sequences do not occupy visible columns.
+    if (group_depth && token != 'c' && token != 'r') {
+      size_t emitted = needed - emited_before;
+
+      for (size_t i = 0; i < group_depth; i++) {
+        group_lens[i] += emitted;
+      }
+    }
+
     fmt++;
   }
 
-  output_len += writer->write(writer->data, "\n", NULL);
-  return output_len;
+  LOGCIE_INTERNAL_EMIT("\n");
+
+#undef LOGCIE_INTERNAL_ENSURE_TIME
+
+  return needed;
 }
 
-// TODO: logcie_writer_flush()???
+#undef LOGCIE_INTERNAL_EMIT
 
-LOGCIE_DEF size_t logcie_printf_writer(void *user_data, const char *fmt, va_list *va, ...) {
-  _LOGCIE_ASSERT(user_data, "Printf writer have nothing to write to");
-  FILE   *file = (FILE *)user_data;
-  va_list args;
+size_t logcie_token_formatter(Logcie_Writer *writer, void *data, Logcie_Log log) {
+  const char *fmt = (const char *)data;
 
-  if (va != NULL) {
-    va_copy(args, *va);
-  } else {
-    va_start(args, va);
+  LOGCIE_INTERNAL_ASSERT(writer, "Sink have no writer");
+  LOGCIE_INTERNAL_ASSERT(fmt, "Sink have no format string");
+
+  // NOTE: a line that fits costs one stack buffer and no allocator call, and
+  // the writer is handed the finished line in a single call.
+  char stack_buf[LOGCIE_LINE_BUFFER_SIZE];
+
+  size_t needed = logcie_render_tokens(stack_buf, sizeof(stack_buf), fmt, &log);
+
+  if (needed < sizeof(stack_buf)) {
+    writer->write(writer->data, &log, stack_buf, needed);
+    return needed;
   }
 
-  size_t written = vfprintf(file, fmt, args);
+#ifdef LOGCIE_MALLOC
+  {
+    char *heap = (char *)LOGCIE_MALLOC(needed + 1);
 
-  va_end(args);
-  return written;
+    if (heap != NULL) {
+      size_t written = logcie_render_tokens(heap, needed + 1, fmt, &log);
+
+      writer->write(writer->data, &log, heap, written);
+      LOGCIE_FREE(heap);
+      return written;
+    }
+  }
+#endif
+
+  // NOTE: reached when the line does not fit and either there is no allocator
+  // or it failed. Losing the tail of one line beats losing the process.
+  writer->write(writer->data, &log, stack_buf, sizeof(stack_buf) - 1);
+  return sizeof(stack_buf) - 1;
+}
+
+LOGCIE_DEF size_t logcie_file_writer(void *user_data, const Logcie_Log *log, const char *bytes, size_t len) {
+  (void)log;
+
+  // NOTE: a NULL target discards, which is /dev/null without the open().
+  FILE *file = (FILE *)user_data;
+
+  if (file == NULL) {
+    return 0;
+  }
+
+  return fwrite(bytes, 1, len, file);
+}
+
+LOGCIE_DEF void logcie_file_flush(void *user_data) {
+  if (user_data) {
+    fflush((FILE *)user_data);
+  }
 }
 
 LOGCIE_DEF uint8_t logcie_filter_not_fn(const void *data, Logcie_Log *log) {
-  _LOGCIE_ASSERT(data, "Param 'data' is not present for filter 'logcie_filter_not'");
-  _LOGCIE_ASSERT(log, "Param 'log' is not present for filter 'logcie_filter_not'");
+  LOGCIE_INTERNAL_ASSERT(data, "Param 'data' is not present for filter 'logcie_filter_not'");
+  LOGCIE_INTERNAL_ASSERT(log, "Param 'log' is not present for filter 'logcie_filter_not'");
   Logcie_Filter *filter = (Logcie_Filter *)data;
   return !filter->filter(filter->data, log);
 }
 
 LOGCIE_DEF uint8_t logcie_filter_and_fn(const void *data, Logcie_Log *log) {
-  _LOGCIE_ASSERT(data, "Param 'data' is not present for filter 'logcie_filter_and'");
-  _LOGCIE_ASSERT(log, "Param 'log' is not present for filter 'logcie_filter_and'");
+  LOGCIE_INTERNAL_ASSERT(data, "Param 'data' is not present for filter 'logcie_filter_and'");
+  LOGCIE_INTERNAL_ASSERT(log, "Param 'log' is not present for filter 'logcie_filter_and'");
   Logcie_FilterCombinationData *d = (Logcie_FilterCombinationData *)data;
   return d->a.filter(d->a.data, log) && d->b.filter(d->b.data, log);
 }
 
 LOGCIE_DEF uint8_t logcie_filter_or_fn(const void *data, Logcie_Log *log) {
-  _LOGCIE_ASSERT(data, "Param 'data' is not present for filter 'logcie_filter_or'");
-  _LOGCIE_ASSERT(log, "Param 'log' is not present for filter 'logcie_filter_or'");
+  LOGCIE_INTERNAL_ASSERT(data, "Param 'data' is not present for filter 'logcie_filter_or'");
+  LOGCIE_INTERNAL_ASSERT(log, "Param 'log' is not present for filter 'logcie_filter_or'");
   Logcie_FilterCombinationData *d = (Logcie_FilterCombinationData *)data;
   return d->a.filter(d->a.data, log) || d->b.filter(d->b.data, log);
 }
 
 LOGCIE_DEF uint8_t logcie_filter_level_min_fn(const void *data, Logcie_Log *log) {
-  _LOGCIE_ASSERT((uintptr_t)data < Count_LOGCIE_LEVEL, "Param 'data' is not correct for filter 'logcie_filter_level_min'");
-  _LOGCIE_ASSERT(log, "Param 'log' is not present for filter 'logcie_filter_level_min'");
+  LOGCIE_INTERNAL_ASSERT((uintptr_t)data < Count_LOGCIE_LEVEL, "Param 'data' is not correct for filter 'logcie_filter_level_min'");
+  LOGCIE_INTERNAL_ASSERT(log, "Param 'log' is not present for filter 'logcie_filter_level_min'");
   Logcie_LogLevel level = (Logcie_LogLevel)(uintptr_t)data;
   return log->level >= level;
 }
 
 LOGCIE_DEF uint8_t logcie_filter_level_max_fn(const void *data, Logcie_Log *log) {
-  _LOGCIE_ASSERT((uintptr_t)data < Count_LOGCIE_LEVEL, "Param 'data' is not correct for filter 'logcie_filter_level_max'");
-  _LOGCIE_ASSERT(log, "Param 'log' is not present for filter 'logcie_filter_level_max'");
+  LOGCIE_INTERNAL_ASSERT((uintptr_t)data < Count_LOGCIE_LEVEL, "Param 'data' is not correct for filter 'logcie_filter_level_max'");
+  LOGCIE_INTERNAL_ASSERT(log, "Param 'log' is not present for filter 'logcie_filter_level_max'");
   Logcie_LogLevel level = (Logcie_LogLevel)(uintptr_t)data;
   return log->level <= level;
 }
 
 LOGCIE_DEF uint8_t logcie_filter_module_eq_fn(const void *data, Logcie_Log *log) {
-  _LOGCIE_ASSERT(data, "Param 'data' is not present for filter 'logcie_filter_module_eq'");
-  _LOGCIE_ASSERT(log, "Param 'log' is not present for filter 'logcie_filter_module_eq'");
+  LOGCIE_INTERNAL_ASSERT(data, "Param 'data' is not present for filter 'logcie_filter_module_eq'");
+  LOGCIE_INTERNAL_ASSERT(log, "Param 'log' is not present for filter 'logcie_filter_module_eq'");
   const char *module = (const char *)data;
   return log->module && strcmp(module, log->module) == 0;
 }
 
+LOGCIE_DEF uint8_t logcie_filter_module_prefix_eq_fn(const void *data, Logcie_Log *log) {
+  LOGCIE_INTERNAL_ASSERT(data, "Param 'data' is not present for filter 'logcie_filter_module_prefix_eq'");
+  LOGCIE_INTERNAL_ASSERT(log, "Param 'log' is not present for filter 'logcie_filter_module_prefix_eq'");
+
+  const char *prefix = (const char *)data;
+
+  if (!log->module) {
+    return 0;
+  }
+
+  size_t len = strlen(prefix);
+
+  // NOTE: the empty prefix is the root of the hierarchy, so it matches every
+  // module. Without this it would match nothing, since no name begins with a
+  // separator.
+  if (len == 0) {
+    return 1;
+  }
+
+  if (strncmp(log->module, prefix, len) != 0) {
+    return 0;
+  }
+
+  // NOTE: the match has to end on a separator or on the end of the name,
+  // otherwise "net" would also swallow "network". That boundary is the whole
+  // difference between a hierarchy and a substring search.
+  return log->module[len] == '\0' || log->module[len] == LOGCIE_MODULE_SEPARATOR;
+}
+
 LOGCIE_DEF uint8_t logcie_filter_message_contains_fn(const void *data, Logcie_Log *log) {
-  _LOGCIE_ASSERT(data, "Param 'data' is not present for filter 'logcie_filter_message_contains'");
-  _LOGCIE_ASSERT(log, "Param 'log' is not present for filter 'logcie_filter_message_contains'");
+  LOGCIE_INTERNAL_ASSERT(data, "Param 'data' is not present for filter 'logcie_filter_message_contains'");
+  LOGCIE_INTERNAL_ASSERT(log, "Param 'log' is not present for filter 'logcie_filter_message_contains'");
   const char *str = (const char *)data;
   return log->msg && strstr(log->msg, str);
 }
