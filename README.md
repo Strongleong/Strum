@@ -10,34 +10,19 @@ filesystem side effects.
 
 ## Build
 
-Logcie uses build system [build.c](https://github.com/Strongleong/build.c)
+Strum uses build system [build.c](https://github.com/Strongleong/build.c)
 
-```sh
-# once
+Compile it once, then use the binary:
+
+``` bash
 cc build.c -o build
 
-# from then on
-./build && ./out/strum
-#or
-./build -r
+./build          # compile every example into ./out
+./build tests    # run the .tspec suite
+./build clean    # empty the output directory
 ```
 
-| flag               | meaning                                         |
-| ---                | ---                                             |
-| `-d`, `--debug`    | `-ggdb -fsanitize=address -Og` instead of `-O3` |
-| `-s`, `--silent`   | only warnings and errors                        |
-| `-n`, `--dry-run`  | print the compile commands, run nothing         |
-| `-r`, `--run`      | run `out/strum` after a successful build        |
-| `-o`, `--outdir`   | output directory (default `./out/`)             |
-| `-c`, `--compiler` | compiler to use (default `clang`)               |
-
-Positional arguments are forwarded to the runner under `--run`, and the
-runner's exit code becomes the build's exit code:
-
-```sh
-./build -d -r                 # build, then run the whole suite
-./build -r tests/parser       # build, then run one directory
-```
+Run `./build help` for more info.
 
 `strum.c` needs C11 for `_Static_assert`. Clang and GCC accept it under
 `-std=c99` as an extension, but `-std=c11` is what the build uses.
@@ -175,14 +160,13 @@ and still be compared byte for byte.
 
 ## Roadmap
 
-Future:
-  - v1.3.0: Record mode
-  - v1.2.0: Paralel tpsec execution
-  - v1.1.0: Windows support
+Planned:
+  - Windows support (in progress: builds, cannot run commands yet)
+  - Parallel .tspec execution
+  - Record mode (saves output of commands as expected)
 
-Completed:
-  - v1.0.0: First release
-    - Can run and evaluate .tspec files
+Done:
+  - Runs and evaluates .tspec files
 
 ## Credits
 
