@@ -1,0 +1,4 @@
+# NOTE: no line ending conversion. Sizes in .tspec count bytes, and Git for
+# Windows would turn \n into \r\n on checkout. Unlike "binary", diffs still work.
+*.tspec    -text
+*.tspec.in -text
