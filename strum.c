@@ -1619,14 +1619,321 @@ static uint8_t strum_build_command_line(char *const argv[], char *out, size_t ca
 #endif  // _WIN32
 
 #ifdef _WIN32
-// TODO: CreateProcessA with strum_build_command_line.
-static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_dir, TspecExecResult *result) {
-  (void)cmd;
-  (void)base_dir;
-  (void)result;
+// NOTE: pipe buffer per stream. The child blocks once it is full, until the
+// loop below reads it, so it is generous.
+#define STRUM_PIPE_SIZE (64 * 1024)
 
-  LOGCIE_ERROR("Running commands is not supported on Windows yet");
-  return 0;
+// NOTE: the result carries an errno, like on POSIX, so the reporting is shared.
+static int32_t strum_errno_from_win32(DWORD error) {
+  switch (error) {
+    case ERROR_FILE_NOT_FOUND:
+    case ERROR_PATH_NOT_FOUND:
+    case ERROR_DIRECTORY:      return ENOENT;
+    case ERROR_ACCESS_DENIED:  return EACCES;
+    case ERROR_BAD_EXE_FORMAT: return ENOEXEC;
+    default:                   return EINVAL;
+  }
+}
+
+// NOTE: execvp after chdir resolves a name with a slash against the test
+// directory and searches PATH otherwise. CreateProcess would resolve that
+// name against strum's own directory, so it is resolved here; a name without
+// a slash is left to CreateProcess, which also tries ".exe". Returns 0 for
+// "let CreateProcess search".
+static uint8_t strum_resolve_executable(const char *name, const char *base_dir, char *out, size_t out_cap) {
+  assert(name);
+  assert(base_dir);
+  assert(out);
+
+  if (!strpbrk(name, "/\\")) {
+    return 0;
+  }
+
+  uint8_t absolute = name[0] == '/' || name[0] == '\\' || (name[0] != '\0' && name[1] == ':');
+
+  if (absolute) {
+    snprintf(out, out_cap, "%s", name);
+  } else if (!strum_join_path(base_dir, name, out, out_cap)) {
+    return 0;
+  }
+
+  if (strum_path_kind(out, 1) == STRUM_PATH_NONE && strlen(out) + 4 < out_cap) {
+    strcat(out, ".exe");
+
+    if (strum_path_kind(out, 1) == STRUM_PATH_NONE) {
+      out[strlen(out) - 4] = '\0';
+    }
+  }
+
+  return 1;
+}
+
+// NOTE: reads only what is already waiting, so it never blocks. Returns
+// whether anything was read.
+static uint8_t strum_pipe_drain(HANDLE pipe, TspecStream *stream) {
+  assert(stream);
+
+  uint8_t chunk[STRUM_READ_CHUNK];
+  uint8_t got = 0;
+
+  for (;;) {
+    DWORD available = 0;
+
+    if (!PeekNamedPipe(pipe, NULL, 0, NULL, &available, NULL) || available == 0) {
+      return got;
+    }
+
+    DWORD n = 0;
+
+    if (!ReadFile(pipe, chunk, available < sizeof(chunk) ? available : (DWORD)sizeof(chunk), &n, NULL) || n == 0) {
+      return got;
+    }
+
+    strum_stream_feed(stream, chunk, n);
+    got = 1;
+  }
+}
+
+typedef struct StrumWinProcess {
+  HANDLE out_read;
+  HANDLE out_write;
+  HANDLE err_read;
+  HANDLE err_write;
+  HANDLE null_in;
+  HANDLE job;
+  HANDLE process;
+} StrumWinProcess;
+
+static void strum_close_handle(HANDLE *handle) {
+  if (*handle != NULL && *handle != INVALID_HANDLE_VALUE) {
+    CloseHandle(*handle);
+  }
+
+  *handle = NULL;
+}
+
+static void strum_win_process_close(StrumWinProcess *p) {
+  strum_close_handle(&p->out_read);
+  strum_close_handle(&p->out_write);
+  strum_close_handle(&p->err_read);
+  strum_close_handle(&p->err_write);
+  strum_close_handle(&p->null_in);
+  strum_close_handle(&p->process);
+  strum_close_handle(&p->job);
+}
+
+static void strum_report_start_failure(const TspecCommand *cmd, const char *base_dir, TspecExecResult *result, StrumChildStage stage, DWORD error) {
+  result->start_failure.stage = stage;
+  result->start_failure.error = strum_errno_from_win32(error);
+
+  const char *what = stage == STRUM_CHILD_CHDIR ? "enter the test directory" : stage == STRUM_CHILD_STDIN ? "open NUL for stdin" : "execute";
+
+  LOGCIE_ERROR("Command '%s' could not %s: %s (error %lu)", cmd->name, what, strerror(result->start_failure.error), (unsigned long)error);
+
+  if (stage == STRUM_CHILD_EXEC) {
+    LOGCIE_ERROR("  executable: '%s'", cmd->executable.data);
+
+    if (strpbrk((const char *)cmd->executable.data, "/\\")) {
+      STRUM_NOTE("that name contains a '/', so it is resolved relative to '%s', not against PATH.", base_dir);
+    } else {
+      STRUM_NOTE("that name has no '/', so it is looked up on PATH rather than in the test directory.");
+    }
+  }
+}
+
+static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_dir, TspecExecResult *result) {
+  LOGCIE_TRACE("strum_execute_command(%p, \"%s\", %p)", (void *)cmd, base_dir, (void *)result);
+
+  assert(cmd);
+  assert(base_dir);
+  assert(result);
+
+  result->return_code         = 0;
+  result->timed_out           = 0;
+  result->start_failure.stage = STRUM_CHILD_OK;
+  result->start_failure.error = 0;
+
+  strum_stream_init(&result->out, "stdout", cmd, TSPEC_ASSERT_STDOUT, TSPEC_ASSERT_STDOUT_CONTAINS);
+  strum_stream_init(&result->err, "stderr", cmd, TSPEC_ASSERT_STDERR, TSPEC_ASSERT_STDERR_CONTAINS);
+
+  LOGCIE_VERBOSE("Executing: '%s%s%s'", cmd->executable.data, cmd->args.size > 0 ? " " : "", cmd->args.data);
+
+  char *argv[TSPEC_MAX_ARGV];
+  char  argv_storage[TSPEC_MAX_ARGV][TSPEC_MAX_ARG_SIZE];
+
+  if (!strum_build_argv(cmd, argv_storage, argv, TSPEC_MAX_ARGV)) {
+    return 0;
+  }
+
+  for (size_t i = 0; argv[i] != NULL; i++) {
+    LOGCIE_DEBUG("argv[%zu]: '%s'", i, argv[i]);
+  }
+
+  // NOTE: CreateProcess's own limit is 32767 characters.
+  char command_line[32768];
+
+  if (!strum_build_command_line(argv, command_line, sizeof(command_line))) {
+    LOGCIE_ERROR("Command line for '%s' is longer than Windows allows", cmd->name);
+    return 0;
+  }
+
+  LOGCIE_DEBUG("Command line: '%s'", command_line);
+
+  char    application[PATH_MAX];
+  uint8_t has_application = strum_resolve_executable(argv[0], base_dir, application, sizeof(application));
+
+  if (has_application) {
+    LOGCIE_DEBUG("Executable: '%s'", application);
+  }
+
+  StrumWinProcess     p       = {0};
+  SECURITY_ATTRIBUTES inherit = {sizeof(inherit), NULL, TRUE};
+
+  if (!CreatePipe(&p.out_read, &p.out_write, &inherit, STRUM_PIPE_SIZE) || !CreatePipe(&p.err_read, &p.err_write, &inherit, STRUM_PIPE_SIZE)) {
+    LOGCIE_ERROR("CreatePipe failed for '%s' (error %lu)", cmd->name, (unsigned long)GetLastError());
+    strum_win_process_close(&p);
+    return 0;
+  }
+
+  // NOTE: only the write ends belong to the child. An inherited read end would
+  // be one more holder of the pipe, so it would never report that it is empty.
+  SetHandleInformation(p.out_read, HANDLE_FLAG_INHERIT, 0);
+  SetHandleInformation(p.err_read, HANDLE_FLAG_INHERIT, 0);
+
+  // The format reserves :blob stdin but does not define it yet, so a command
+  // has no stdin. Without this the child inherits the runner's stdin and
+  // anything that reads it hangs forever unless the author remembered a timeout.
+  p.null_in = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, 0, NULL);
+
+  if (p.null_in == INVALID_HANDLE_VALUE) {
+    strum_report_start_failure(cmd, base_dir, result, STRUM_CHILD_STDIN, GetLastError());
+    strum_win_process_close(&p);
+    return 1;
+  }
+
+  // NOTE: a job holds the whole tree, so a timeout kills grandchildren too,
+  // like kill(-pid) does. Closing the last handle to it kills them as well, so
+  // nothing outlives strum.
+  p.job = CreateJobObjectA(NULL, NULL);
+
+  if (p.job) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+    memset(&limits, 0, sizeof(limits));
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+    if (!SetInformationJobObject(p.job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+      LOGCIE_WARN("Could not configure a job object for '%s' (error %lu)", cmd->name, (unsigned long)GetLastError());
+    }
+  } else {
+    LOGCIE_WARN("Could not create a job object for '%s' (error %lu), a timeout only kills the command itself", cmd->name, (unsigned long)GetLastError());
+  }
+
+  STARTUPINFOA startup;
+  memset(&startup, 0, sizeof(startup));
+  startup.cb         = sizeof(startup);
+  startup.dwFlags    = STARTF_USESTDHANDLES;
+  startup.hStdInput  = p.null_in;
+  startup.hStdOutput = p.out_write;
+  startup.hStdError  = p.err_write;
+
+  PROCESS_INFORMATION info;
+  memset(&info, 0, sizeof(info));
+
+  // NOTE: suspended until it is in the job, so it cannot start anything that
+  // escapes it. The working directory is passed in, never set on strum itself.
+  if (!CreateProcessA(has_application ? application : NULL, command_line, NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, base_dir, &startup, &info)) {
+    DWORD error = GetLastError();
+    strum_report_start_failure(cmd, base_dir, result, error == ERROR_DIRECTORY ? STRUM_CHILD_CHDIR : STRUM_CHILD_EXEC, error);
+    strum_win_process_close(&p);
+    return 1;
+  }
+
+  p.process = info.hProcess;
+
+  if (p.job && !AssignProcessToJobObject(p.job, p.process)) {
+    LOGCIE_WARN("Could not put '%s' in a job object (error %lu), a timeout only kills the command itself", cmd->name, (unsigned long)GetLastError());
+    strum_close_handle(&p.job);
+  }
+
+  ResumeThread(info.hThread);
+  CloseHandle(info.hThread);
+
+  // NOTE: the child has its own copies now. Ours would keep the pipes open.
+  strum_close_handle(&p.out_write);
+  strum_close_handle(&p.err_write);
+  strum_close_handle(&p.null_in);
+
+  uint64_t start_ms = strum_time_ms();
+
+  if (cmd->timeout_ms > 0) {
+    LOGCIE_DEBUG("Waiting up to %dms for '%s'", cmd->timeout_ms, cmd->name);
+  }
+
+  for (;;) {
+    DWORD wait_ms = 20;
+
+    if (cmd->timeout_ms > 0) {
+      uint64_t elapsed_ms = strum_time_ms() - start_ms;
+
+      if (elapsed_ms >= (uint64_t)cmd->timeout_ms) {
+        LOGCIE_WARN("'%s' timed out after %llums", cmd->name, (unsigned long long)elapsed_ms);
+
+        if (p.job) {
+          TerminateJobObject(p.job, 1);
+        } else {
+          TerminateProcess(p.process, 1);
+        }
+
+        WaitForSingleObject(p.process, INFINITE);
+        result->timed_out = 1;
+        break;
+      }
+
+      uint64_t remaining_ms = (uint64_t)cmd->timeout_ms - elapsed_ms;
+
+      if (remaining_ms < (uint64_t)wait_ms) {
+        wait_ms = (DWORD)remaining_ms;
+      }
+    }
+
+    uint8_t got = strum_pipe_drain(p.out_read, &result->out);
+    got         = strum_pipe_drain(p.err_read, &result->err) || got;
+
+    // NOTE: no pause while output is flowing, so a full pipe never waits on us.
+    DWORD waited = WaitForSingleObject(p.process, got ? 0 : wait_ms);
+
+    if (waited == WAIT_OBJECT_0) {
+      break;
+    }
+
+    if (waited == WAIT_FAILED) {
+      LOGCIE_ERROR("Waiting for '%s' failed (error %lu)", cmd->name, (unsigned long)GetLastError());
+      strum_win_process_close(&p);
+      return 0;
+    }
+  }
+
+  strum_pipe_drain(p.out_read, &result->out);
+  strum_pipe_drain(p.err_read, &result->err);
+
+  DWORD code = 0;
+
+  if (!GetExitCodeProcess(p.process, &code)) {
+    LOGCIE_ERROR("Could not get the exit code of '%s' (error %lu)", cmd->name, (unsigned long)GetLastError());
+    code = (DWORD)-1;
+  }
+
+  result->return_code = (int32_t)code;
+
+  if (!result->timed_out) {
+    LOGCIE_VERBOSE("'%s' exited with code %d", cmd->name, result->return_code);
+  }
+
+  LOGCIE_DEBUG("stdout (%zu bytes): '%s'", result->out.total, result->out.head);
+  LOGCIE_DEBUG("stderr (%zu bytes): '%s'", result->err.total, result->err.head);
+
+  strum_win_process_close(&p);
+  return 1;
 }
 #else
 // NOTE: runs in the forked child, between fork and exec. write() is

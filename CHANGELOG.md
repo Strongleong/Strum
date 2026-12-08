@@ -4,7 +4,9 @@
 
 ### Added
 
-- strum builds on Windows. Running commands is not supported there yet.
+- Windows support, with MinGW and MSVC builds. Commands run through
+  CreateProcess, and a timeout kills the whole process tree through a job
+  object.
 
 ### Changed
 
