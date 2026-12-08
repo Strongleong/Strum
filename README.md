@@ -18,7 +18,7 @@ Compile it once, then use the binary:
 cc build.c -o build
 
 ./build          # compile every example into ./out
-./build tests    # run the .tspec suite
+./build test     # run the .tspec suite
 ./build clean    # empty the output directory
 ```
 
