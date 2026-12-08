@@ -33,8 +33,7 @@ jobs:
       - name: Build and test
         run: |
           cc build.c -o build
-          ./build
-          ./out/strum tests
+          ./build && ./build test -t ./out/strum
 
       - name: Check the changelog has an entry for this tag
         run: |
