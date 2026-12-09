@@ -64,8 +64,18 @@ A passing test is one line. A failing test prints its commands and the
 assertion that failed, indented underneath:
 
 ```
-[STRUM] INFO:  filesystem/test.tspec::side_effects_is_wiped_before_each_run   pass
-[STRUM] ERROR: assertions/test.tspec::stdout_matches_exactly                  fail
+[STRUM] INFO:  tests/filesystem/test.tspec:23 side_effects_is_wiped_before_each_run  pass
+[STRUM] ERROR: tests/assertions/test.tspec:16 stdout_and_stderr_match_exactly::out  fail
+```
+
+Each verdict starts with `<file>:<line>`: the `:test` line of a test that
+passed, and for one that failed, the line of what failed in it (the
+assertion, the `:int timeout_ms` it overran, or the `:command` that could
+not start), followed by the test and that command. In Vim, `gF` on the
+line opens it there; for the quickfix list:
+
+```vim
+set errorformat=[STRUM]\ %t%*[A-Z]:\ %f:%l\ %m
 ```
 
 `NOTE:` lines are diagnostics for the mistakes that are easy to make and hard

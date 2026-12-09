@@ -85,5 +85,5 @@ fixtures/a/first.tspec.in
 :blob args 25
 fixtures/a/first.tspec.in
 :int return 0
-:blob stdout_contains 23
-a/first.tspec.in::first
+:blob stdout_contains 33
+fixtures/a/first.tspec.in:1 first

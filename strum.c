@@ -186,6 +186,7 @@ typedef struct TspecFile {
 
 typedef struct TspecAssertion {
   TspecAssertionType type;
+  uint32_t           line;
 
   union {
     int32_t   as_int;
@@ -195,7 +196,9 @@ typedef struct TspecAssertion {
 } TspecAssertion;
 
 typedef struct TspecCommand {
-  char name[TSPEC_MAX_NAME_SIZE];
+  char     name[TSPEC_MAX_NAME_SIZE];
+  uint32_t line;
+  uint32_t timeout_line;
 
   TspecBlob executable;
   TspecBlob args;
@@ -348,9 +351,15 @@ typedef struct StrumRunner {
   TspecCommand    cmd;
   TspecExecResult result;
 
-  char   test_name[TSPEC_MAX_NAME_SIZE];
-  size_t test_index;
-  size_t cmd_index;
+  char     test_name[TSPEC_MAX_NAME_SIZE];
+  uint32_t test_line;
+  size_t   test_index;
+  size_t   cmd_index;
+
+  // NOTE: where the test failed, for the verdict line: the command and the
+  // line in the .tspec file of what failed in it.
+  char     fail_cmd[TSPEC_MAX_NAME_SIZE];
+  uint32_t fail_line;
 
   uint8_t have_test;
   uint8_t have_cmd;
@@ -1082,7 +1091,7 @@ static uint8_t tspec_match_directive(const char *line, TspecDirectiveId *id_out,
 // Command assembly
 // ============================================================================
 
-static TspecAssertion *tspec_cmd_add_assertion(TspecCommand *cmd, TspecAssertionType type) {
+static TspecAssertion *tspec_cmd_add_assertion(TspecCommand *cmd, TspecAssertionType type, uint32_t line) {
   assert(cmd);
 
   if (cmd->assertion_count >= TSPEC_MAX_ASSERTIONS) {
@@ -1094,6 +1103,7 @@ static TspecAssertion *tspec_cmd_add_assertion(TspecCommand *cmd, TspecAssertion
 
   memset(assertion, 0, sizeof(*assertion));
   assertion->type = type;
+  assertion->line = line;
 
   return assertion;
 }
@@ -1108,7 +1118,7 @@ static uint8_t tspec_parse_blob_assertion(TspecReader *reader, TspecCommand *cmd
   assert(rest);
   assert(type >= TSPEC_ASSERT_STDOUT && type <= TSPEC_ASSERT_STDERR_CONTAINS);
 
-  TspecAssertion *assertion = tspec_cmd_add_assertion(cmd, type);
+  TspecAssertion *assertion = tspec_cmd_add_assertion(cmd, type, reader->line_number);
 
   if (!assertion) {
     return 0;
@@ -1133,7 +1143,7 @@ static uint8_t tspec_parse_file_assertion(TspecReader *reader, TspecCommand *cmd
   assert(rest);
   assert(type == TSPEC_ASSERT_FILE || type == TSPEC_ASSERT_FILE_CONTAINS || type == TSPEC_ASSERT_FILE_MISSING);
 
-  TspecAssertion *assertion = tspec_cmd_add_assertion(cmd, type);
+  TspecAssertion *assertion = tspec_cmd_add_assertion(cmd, type, reader->line_number);
 
   if (!assertion) {
     return 0;
@@ -1206,12 +1216,13 @@ static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd,
         return 0;
       }
 
+      cmd->timeout_line = reader->line_number;
       LOGCIE_VERBOSE("Timeout for '%s' set to %dms", cmd->name, cmd->timeout_ms);
       return 1;
     }
 
     case TSPEC_DIR_RETURN: {
-      TspecAssertion *assertion = tspec_cmd_add_assertion(cmd, TSPEC_ASSERT_RETURN);
+      TspecAssertion *assertion = tspec_cmd_add_assertion(cmd, TSPEC_ASSERT_RETURN, reader->line_number);
 
       if (!assertion) {
         return 0;
@@ -2576,7 +2587,7 @@ static void strum_log_unshown_streams(TspecExecResult *result) {
   }
 }
 
-static uint8_t strum_validate_assertions(const TspecCommand *cmd, TspecExecResult *result, const char *base_dir) {
+static uint8_t strum_validate_assertions(const TspecCommand *cmd, TspecExecResult *result, const char *base_dir, uint32_t *fail_line) {
   LOGCIE_TRACE("strum_validate_assertions(%p, %p, \"%s\")", (void *)cmd, (void *)result, base_dir);
 
   STRUM_ASSERT_ALL_CASES(TspecAssertionType_Count, 8);
@@ -2584,9 +2595,11 @@ static uint8_t strum_validate_assertions(const TspecCommand *cmd, TspecExecResul
   assert(cmd);
   assert(result);
   assert(base_dir);
+  assert(fail_line);
 
   for (size_t i = 0; i < cmd->assertion_count; i++) {
     const TspecAssertion *assertion = &cmd->assertions[i];
+    *fail_line                      = assertion->line;
 
     switch (assertion->type) {
       case TSPEC_ASSERT_RETURN: {
@@ -2743,6 +2756,8 @@ static uint8_t strum_finish_command(StrumRunner *runner) {
 
   assert(runner);
 
+  runner->fail_line = runner->cmd.line;
+
   if (!strum_execute_command(&runner->cmd, runner->base_dir, &runner->result)) {
     return 0;
   }
@@ -2753,13 +2768,14 @@ static uint8_t strum_finish_command(StrumRunner *runner) {
   }
 
   if (runner->result.timed_out) {
+    runner->fail_line = runner->cmd.timeout_line;
     LOGCIE_ERROR("Command '%s' exceeded its %dms timeout", runner->cmd.name, runner->cmd.timeout_ms);
     STRUM_NOTE("raise :int timeout_ms if the command is simply slow. Commands get /dev/null on stdin, so waiting for input is not the cause.");
     strum_log_unshown_streams(&runner->result);
     return 0;
   }
 
-  if (strum_validate_assertions(&runner->cmd, &runner->result, runner->base_dir)) {
+  if (strum_validate_assertions(&runner->cmd, &runner->result, runner->base_dir, &runner->fail_line)) {
     return 1;
   }
 
@@ -2791,6 +2807,7 @@ static uint8_t strum_flush_command(StrumRunner *runner) {
 
     if (!strum_finish_command(runner)) {
       runner->test_failed = 1;
+      strum_copy_name(runner->fail_cmd, sizeof(runner->fail_cmd), runner->cmd.name);
     }
   }
 
@@ -2798,24 +2815,6 @@ static uint8_t strum_flush_command(StrumRunner *runner) {
   memset(&runner->cmd, 0, sizeof(runner->cmd));
 
   return 1;
-}
-
-static const char *strum_last_two_components(const char *path) {
-  assert(path);
-
-  const char *last = strrchr(path, '/');
-
-  if (!last) {
-    return path;
-  }
-
-  for (const char *p = last; p > path; p--) {
-    if (p[-1] == '/') {
-      return p;
-    }
-  }
-
-  return path;
 }
 
 static void strum_conclude_test(StrumRunner *runner) {
@@ -2830,8 +2829,15 @@ static void strum_conclude_test(StrumRunner *runner) {
   runner->outcome.tests_run++;
   strum_report_end();
 
-  char label[STRUM_MAX_PATH + TSPEC_MAX_NAME_SIZE + 3];
-  snprintf(label, sizeof(label), "%s::%s", strum_last_two_components(runner->reader.path), runner->test_name);
+  // NOTE: "<path>:<line>" first, so an editor can jump to it: the :test
+  // line for a pass, the line of what failed for a fail.
+  char label[STRUM_MAX_PATH + 2 * TSPEC_MAX_NAME_SIZE + 16];
+
+  if (runner->test_failed) {
+    snprintf(label, sizeof(label), "%s:%u %s::%s", runner->reader.path, runner->fail_line, runner->test_name, runner->fail_cmd);
+  } else {
+    snprintf(label, sizeof(label), "%s:%u %s", runner->reader.path, runner->test_line, runner->test_name);
+  }
 
   if (runner->test_failed) {
     runner->outcome.tests_failed++;
@@ -2889,6 +2895,7 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
         runner->test_index++;
 
         strum_copy_name(runner->test_name, sizeof(runner->test_name), rest);
+        runner->test_line = runner->reader.line_number;
 
         strum_report_begin(&runner->report);
         break;
@@ -2908,6 +2915,7 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
         runner->have_cmd = 1;
 
         strum_copy_name(runner->cmd.name, sizeof(runner->cmd.name), rest);
+        runner->cmd.line = runner->reader.line_number;
         break;
       }
 

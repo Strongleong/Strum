@@ -2,6 +2,13 @@
 
 ## Upcoming
 
+### Changed
+
+- Verdict lines start with `<file>:<line>`, the file as found from the current
+  directory: the `:test` line for a pass, the line of what failed for a fail,
+  which is also followed by the failing command (`test::command`). Editors can
+  jump to it.
+
 ## v1.3.0
 
 ### Added

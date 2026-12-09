@@ -1,0 +1,36 @@
+:test passes
+:command ok
+:blob executable 4
+true
+
+:test stdout_differs
+:command say
+:blob executable 6
+printf
+:blob args 2
+hi
+:int return 0
+:blob stdout 2
+ho
+
+:test file_is_missing
+:command nothing
+:blob executable 4
+true
+:file 20 .side_effects/absent
+
+:test too_slow
+:command wait
+:blob executable 5
+sleep
+:blob args 1
+5
+:int timeout_ms 100
+
+:test cannot_start
+:command first
+:blob executable 4
+true
+:command ghost
+:blob executable 24
+./no_such_program_exists
