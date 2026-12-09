@@ -11,6 +11,8 @@
   `--tspec-version`, one that declares an older version.
 - `-r`, `--dry-run` reads and checks every file, but runs no command and
   creates no `.side_effects`.
+- `:text` for `stdout`, `stderr`, `stdout_contains` and `stderr_contains`
+  (version 2): written like `:blob`, but `\r\n` in the output counts as `\n`.
 
 ### Changed
 

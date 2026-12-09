@@ -127,6 +127,15 @@ newline — as most command output does — count it and leave a blank line afte
 the payload. Getting this wrong is the most common mistake; strum tells you
 the number to use.
 
+In a version 2 file, `:text` is written like `:blob` but counts `\r\n` in the
+output as `\n`, for output whose line endings depend on the platform:
+
+```
+:text stdout 6
+hello
+
+```
+
 ### Conventions
 
 - One `.tspec` file per directory. Two would fight over the same

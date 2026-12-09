@@ -200,6 +200,8 @@ typedef struct TspecFile {
 typedef struct TspecAssertion {
   TspecAssertionType type;
   uint32_t           line;
+  // NOTE: a :text field, spec 6.3: "\r\n" in the output counts as "\n".
+  uint8_t            text;
 
   union {
     int32_t   as_int;
@@ -235,6 +237,7 @@ typedef struct TspecMatcher {
   const TspecAssertion *assertion;
   const TspecBlob      *expected;
   TspecMatchKind        kind;
+  uint8_t               text;
 
   size_t  offset;
   size_t  diverged_at;
@@ -247,18 +250,29 @@ typedef struct TspecMatcher {
 // `overlap` bytes of each chunk are carried into the window that the next one
 // is appended to. overlap is one less than the longest substring looked for,
 // which is the most that can span a boundary without being found already.
-//
+typedef struct TspecWindow {
+  uint8_t data[TSPEC_MAX_BLOB_SIZE + STRUM_READ_CHUNK];
+  size_t  size;
+  size_t  overlap;
+} TspecWindow;
+
 // NOTE: `head` is diagnostics only. Matching never reads it, so a command may
 // write gigabytes and still be compared exactly.
+//
+// NOTE: :blob matchers see the output as it is, :text matchers see it with
+// every "\r\n" turned into "\n", each through their own window. A "\r" that
+// ends one read is held in `pending_cr` until the next byte shows whether it
+// starts a "\r\n".
 typedef struct TspecStream {
   const char *name;
 
   TspecMatcher matchers[TSPEC_MAX_ASSERTIONS];
   size_t       matcher_count;
 
-  uint8_t window[TSPEC_MAX_BLOB_SIZE + STRUM_READ_CHUNK];
-  size_t  window_size;
-  size_t  overlap;
+  TspecWindow windows[2];
+  uint8_t     has_text;
+  uint8_t     pending_cr;
+  size_t      text_total;
 
   uint8_t head[STRUM_STREAM_HEAD_SIZE + 1];
   size_t  head_size;
@@ -312,9 +326,12 @@ typedef enum TspecDirectiveId {
   TspecDirectiveId_Count,
 } TspecDirectiveId;
 
+// NOTE: `since` is the version that added the tag. Spec 5.1.
 typedef struct TspecDirectiveDef {
   const char      *tag;
   TspecDirectiveId id;
+  uint32_t         since;
+  uint8_t          text;
 } TspecDirectiveDef;
 
 // NOTE: `failed` exists because tspec_reader_next_line reports both "no more
@@ -394,26 +411,31 @@ typedef struct StrumFileList {
 } StrumFileList;
 
 static const TspecDirectiveDef tspec_directives[] = {
-  {"test", TSPEC_DIR_TEST},
-  {"command", TSPEC_DIR_COMMAND},
-  {"blob executable", TSPEC_DIR_EXECUTABLE},
-  {"blob args", TSPEC_DIR_ARGS},
-  {"int timeout_ms", TSPEC_DIR_TIMEOUT_MS},
-  {"int return", TSPEC_DIR_RETURN},
-  {"blob stdin", TSPEC_DIR_STDIN},
-  {"blob stdout", TSPEC_DIR_STDOUT},
-  {"blob stderr", TSPEC_DIR_STDERR},
-  {"blob stdout_contains", TSPEC_DIR_STDOUT_CONTAINS},
-  {"blob stderr_contains", TSPEC_DIR_STDERR_CONTAINS},
-  {"file_contains", TSPEC_DIR_FILE_CONTAINS},
-  {"file_missing", TSPEC_DIR_FILE_MISSING},
-  {"file", TSPEC_DIR_FILE},
-  {"version", TSPEC_DIR_VERSION},
+  {"test", TSPEC_DIR_TEST, 1, 0},
+  {"command", TSPEC_DIR_COMMAND, 1, 0},
+  {"blob executable", TSPEC_DIR_EXECUTABLE, 1, 0},
+  {"blob args", TSPEC_DIR_ARGS, 1, 0},
+  {"int timeout_ms", TSPEC_DIR_TIMEOUT_MS, 1, 0},
+  {"int return", TSPEC_DIR_RETURN, 1, 0},
+  {"blob stdin", TSPEC_DIR_STDIN, 1, 0},
+  {"blob stdout", TSPEC_DIR_STDOUT, 1, 0},
+  {"blob stderr", TSPEC_DIR_STDERR, 1, 0},
+  {"blob stdout_contains", TSPEC_DIR_STDOUT_CONTAINS, 1, 0},
+  {"blob stderr_contains", TSPEC_DIR_STDERR_CONTAINS, 1, 0},
+  {"text stdout", TSPEC_DIR_STDOUT, 2, 1},
+  {"text stderr", TSPEC_DIR_STDERR, 2, 1},
+  {"text stdout_contains", TSPEC_DIR_STDOUT_CONTAINS, 2, 1},
+  {"text stderr_contains", TSPEC_DIR_STDERR_CONTAINS, 2, 1},
+  {"file_contains", TSPEC_DIR_FILE_CONTAINS, 1, 0},
+  {"file_missing", TSPEC_DIR_FILE_MISSING, 1, 0},
+  {"file", TSPEC_DIR_FILE, 1, 0},
+  {"version", TSPEC_DIR_VERSION, 1, 0},
 };
 
 STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 15);
+// NOTE: the :text forms share the id of their :blob form.
 _Static_assert(
-  sizeof(tspec_directives) / sizeof(tspec_directives[0]) == TspecDirectiveId_Count,
+  sizeof(tspec_directives) / sizeof(tspec_directives[0]) == TspecDirectiveId_Count + 4,
   "tspec_directives is missing a row for a directive"
 );
 
@@ -1088,22 +1110,20 @@ static const char *tspec_match_tag(const char *line, const char *tag) {
   return line + 1;
 }
 
-static uint8_t tspec_match_directive(const char *line, TspecDirectiveId *id_out, const char **rest_out) {
+static const TspecDirectiveDef *tspec_match_directive(const char *line, const char **rest_out) {
   assert(line);
-  assert(id_out);
   assert(rest_out);
 
   for (size_t i = 0; i < sizeof(tspec_directives) / sizeof(tspec_directives[0]); i++) {
     const char *rest = tspec_match_tag(line, tspec_directives[i].tag);
 
     if (rest) {
-      *id_out   = tspec_directives[i].id;
       *rest_out = rest;
-      return 1;
+      return &tspec_directives[i];
     }
   }
 
-  return 0;
+  return NULL;
 }
 
 // ============================================================================
@@ -1127,8 +1147,23 @@ static TspecAssertion *tspec_cmd_add_assertion(TspecCommand *cmd, TspecAssertion
   return assertion;
 }
 
-static uint8_t tspec_parse_blob_assertion(TspecReader *reader, TspecCommand *cmd, const char *rest, TspecAssertionType type) {
-  LOGCIE_TRACE("tspec_parse_blob_assertion(%p, %p, \"%s\", %d)", (void *)reader, (void *)cmd, rest, type);
+// NOTE: spec 6.3. A "\r" or NUL in text content could never match: "\r\n" in
+// the output is compared as "\n", and text is for output that is text.
+static uint8_t tspec_check_text(const TspecReader *reader, uint32_t line, const TspecBlob *blob) {
+  assert(reader);
+  assert(blob);
+
+  if (memchr(blob->data, '\r', blob->size) || memchr(blob->data, '\0', blob->size)) {
+    LOGCIE_ERROR("%s:%u: Text cannot hold a carriage return or a NUL byte", reader->path, line);
+    STRUM_NOTE("use :blob to match those bytes exactly.");
+    return 0;
+  }
+
+  return 1;
+}
+
+static uint8_t tspec_parse_blob_assertion(TspecReader *reader, TspecCommand *cmd, const char *rest, TspecAssertionType type, uint8_t text) {
+  LOGCIE_TRACE("tspec_parse_blob_assertion(%p, %p, \"%s\", %d, %u)", (void *)reader, (void *)cmd, rest, type, text);
 
   STRUM_ASSERT_ALL_CASES(TspecAssertionType_Count, 8);
 
@@ -1145,6 +1180,13 @@ static uint8_t tspec_parse_blob_assertion(TspecReader *reader, TspecCommand *cmd
 
   if (!tspec_reader_read_blob_field(reader, rest, &assertion->value.as_blob)) {
     LOGCIE_ERROR("%s:%u: Failed reading blob assertion", reader->path, reader->line_number);
+    cmd->assertion_count--;
+    return 0;
+  }
+
+  assertion->text = text;
+
+  if (text && !tspec_check_text(reader, assertion->line, &assertion->value.as_blob)) {
     cmd->assertion_count--;
     return 0;
   }
@@ -1206,16 +1248,17 @@ static uint8_t tspec_parse_file_assertion(TspecReader *reader, TspecCommand *cmd
   return 1;
 }
 
-static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd, TspecDirectiveId id, const char *rest) {
-  LOGCIE_TRACE("tspec_parse_command_field(%p, %p, %d, \"%s\")", (void *)reader, (void *)cmd, id, rest);
+static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd, const TspecDirectiveDef *def, const char *rest) {
+  LOGCIE_TRACE("tspec_parse_command_field(%p, %p, \"%s\", \"%s\")", (void *)reader, (void *)cmd, def->tag, rest);
 
   STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 15);
 
   assert(reader);
   assert(cmd);
+  assert(def);
   assert(rest);
 
-  switch (id) {
+  switch (def->id) {
     case TSPEC_DIR_EXECUTABLE: {
       if (cmd->executable.size > 0) {
         // NOTE: section 9.1 says the last occurrence wins, so this is legal.
@@ -1261,10 +1304,10 @@ static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd,
       return 0;
     }
 
-    case TSPEC_DIR_STDOUT:          return tspec_parse_blob_assertion(reader, cmd, rest, TSPEC_ASSERT_STDOUT);
-    case TSPEC_DIR_STDERR:          return tspec_parse_blob_assertion(reader, cmd, rest, TSPEC_ASSERT_STDERR);
-    case TSPEC_DIR_STDOUT_CONTAINS: return tspec_parse_blob_assertion(reader, cmd, rest, TSPEC_ASSERT_STDOUT_CONTAINS);
-    case TSPEC_DIR_STDERR_CONTAINS: return tspec_parse_blob_assertion(reader, cmd, rest, TSPEC_ASSERT_STDERR_CONTAINS);
+    case TSPEC_DIR_STDOUT:          return tspec_parse_blob_assertion(reader, cmd, rest, TSPEC_ASSERT_STDOUT, def->text);
+    case TSPEC_DIR_STDERR:          return tspec_parse_blob_assertion(reader, cmd, rest, TSPEC_ASSERT_STDERR, def->text);
+    case TSPEC_DIR_STDOUT_CONTAINS: return tspec_parse_blob_assertion(reader, cmd, rest, TSPEC_ASSERT_STDOUT_CONTAINS, def->text);
+    case TSPEC_DIR_STDERR_CONTAINS: return tspec_parse_blob_assertion(reader, cmd, rest, TSPEC_ASSERT_STDERR_CONTAINS, def->text);
 
     case TSPEC_DIR_FILE:            return tspec_parse_file_assertion(reader, cmd, rest, TSPEC_ASSERT_FILE);
     case TSPEC_DIR_FILE_CONTAINS:   return tspec_parse_file_assertion(reader, cmd, rest, TSPEC_ASSERT_FILE_CONTAINS);
@@ -1324,6 +1367,11 @@ static void strum_stream_init(TspecStream *stream, const char *name, const Tspec
     matcher->assertion = assertion;
     matcher->expected  = &assertion->value.as_blob;
     matcher->kind      = assertion->type == exact_type ? TSPEC_MATCH_EXACT : TSPEC_MATCH_CONTAINS;
+    matcher->text      = assertion->text;
+
+    if (matcher->text) {
+      stream->has_text = 1;
+    }
 
     if (matcher->kind != TSPEC_MATCH_CONTAINS) {
       continue;
@@ -1336,8 +1384,10 @@ static void strum_stream_init(TspecStream *stream, const char *name, const Tspec
       continue;
     }
 
-    if (matcher->expected->size - 1 > stream->overlap) {
-      stream->overlap = matcher->expected->size - 1;
+    TspecWindow *window = &stream->windows[matcher->text];
+
+    if (matcher->expected->size - 1 > window->overlap) {
+      window->overlap = matcher->expected->size - 1;
     }
   }
 }
@@ -1392,6 +1442,63 @@ static uint8_t strum_matcher_passed(const TspecMatcher *matcher) {
   return !matcher->diverged && !matcher->excess && matcher->offset == matcher->expected->size;
 }
 
+// NOTE: feeds the matchers of one kind, :blob or :text, with output already in
+// the form they compare.
+static void strum_stream_match(TspecStream *stream, uint8_t text, const uint8_t *data, size_t size) {
+  assert(stream);
+  assert(data);
+  assert(size <= STRUM_READ_CHUNK);
+
+  TspecWindow *window    = &stream->windows[text];
+  uint8_t      searching = 0;
+
+  for (size_t i = 0; i < stream->matcher_count; i++) {
+    TspecMatcher *matcher = &stream->matchers[i];
+
+    if (matcher->text != text) {
+      continue;
+    }
+
+    if (matcher->kind == TSPEC_MATCH_EXACT) {
+      strum_matcher_feed_exact(matcher, data, size);
+      continue;
+    }
+
+    if (!matcher->found) {
+      searching = 1;
+    }
+  }
+
+  if (!searching) {
+    return;
+  }
+
+  memcpy(window->data + window->size, data, size);
+  window->size += size;
+
+  for (size_t i = 0; i < stream->matcher_count; i++) {
+    TspecMatcher *matcher = &stream->matchers[i];
+
+    if (matcher->text != text || matcher->kind != TSPEC_MATCH_CONTAINS || matcher->found) {
+      continue;
+    }
+
+    if (strum_bytes_contain(window->data, window->size, matcher->expected->data, matcher->expected->size)) {
+      matcher->found = 1;
+    }
+  }
+
+  if (window->size > window->overlap) {
+    memmove(window->data, window->data + window->size - window->overlap, window->overlap);
+    window->size = window->overlap;
+  }
+}
+
+static void strum_stream_match_text(TspecStream *stream, const uint8_t *data, size_t size) {
+  stream->text_total += size;
+  strum_stream_match(stream, 1, data, size);
+}
+
 // NOTE: every byte the command writes passes through here exactly once, which
 // is what lets output of any size be matched against a bounded amount of memory.
 static void strum_stream_feed(TspecStream *stream, const uint8_t *data, size_t size) {
@@ -1410,43 +1517,50 @@ static void strum_stream_feed(TspecStream *stream, const uint8_t *data, size_t s
     stream->head[stream->head_size] = '\0';
   }
 
-  uint8_t searching = 0;
+  strum_stream_match(stream, 0, data, size);
 
-  for (size_t i = 0; i < stream->matcher_count; i++) {
-    TspecMatcher *matcher = &stream->matchers[i];
-
-    if (matcher->kind == TSPEC_MATCH_EXACT) {
-      strum_matcher_feed_exact(matcher, data, size);
-      continue;
-    }
-
-    if (!matcher->found) {
-      searching = 1;
-    }
-  }
-
-  if (!searching) {
+  if (!stream->has_text || size == 0) {
     return;
   }
 
-  memcpy(stream->window + stream->window_size, data, size);
-  stream->window_size += size;
+  // NOTE: a "\r" held from the last read is given on its own, so that the
+  // rest of this one never grows past the size it came in at.
+  if (stream->pending_cr && data[0] != '\n') {
+    strum_stream_match_text(stream, (const uint8_t *)"\r", 1);
+  }
 
-  for (size_t i = 0; i < stream->matcher_count; i++) {
-    TspecMatcher *matcher = &stream->matchers[i];
+  stream->pending_cr = 0;
 
-    if (matcher->kind != TSPEC_MATCH_CONTAINS || matcher->found) {
+  uint8_t text[STRUM_READ_CHUNK];
+  size_t  text_size = 0;
+
+  for (size_t i = 0; i < size; i++) {
+    if (stream->pending_cr) {
+      stream->pending_cr = 0;
+
+      if (data[i] != '\n') {
+        text[text_size++] = '\r';
+      }
+    }
+
+    if (data[i] == '\r') {
+      stream->pending_cr = 1;
       continue;
     }
 
-    if (strum_bytes_contain(stream->window, stream->window_size, matcher->expected->data, matcher->expected->size)) {
-      matcher->found = 1;
-    }
+    text[text_size++] = data[i];
   }
 
-  if (stream->window_size > stream->overlap) {
-    memmove(stream->window, stream->window + stream->window_size - stream->overlap, stream->overlap);
-    stream->window_size = stream->overlap;
+  strum_stream_match_text(stream, text, text_size);
+}
+
+// NOTE: the output has ended, so a held "\r" is not the start of a "\r\n".
+static void strum_stream_finish(TspecStream *stream) {
+  assert(stream);
+
+  if (stream->pending_cr) {
+    stream->pending_cr = 0;
+    strum_stream_match_text(stream, (const uint8_t *)"\r", 1);
   }
 }
 
@@ -2375,7 +2489,7 @@ static void strum_log_bytes(const char *label, const uint8_t *data, size_t size,
   STRUM_DETAIL("  %s (%zu bytes): '%s'", label, total, escaped);
 }
 
-static void strum_hint_blob_mismatch(const uint8_t *expected, size_t expected_size, const uint8_t *actual, size_t actual_size, uint8_t actual_complete) {
+static void strum_hint_blob_mismatch(const uint8_t *expected, size_t expected_size, const uint8_t *actual, size_t actual_size, uint8_t actual_complete, uint8_t text) {
   assert(expected);
   assert(actual);
 
@@ -2393,8 +2507,8 @@ static void strum_hint_blob_mismatch(const uint8_t *expected, size_t expected_si
     return;
   }
 
-  if (memchr(actual, '\r', actual_size) != NULL && memchr(expected, '\r', expected_size) == NULL) {
-    STRUM_NOTE("the output contains carriage returns, so the command is probably emitting CRLF line endings.");
+  if (!text && memchr(actual, '\r', actual_size) != NULL && memchr(expected, '\r', expected_size) == NULL) {
+    STRUM_NOTE("the output contains carriage returns, so the command is probably emitting CRLF line endings. :text counts \"\\r\\n\" as \"\\n\".");
   }
 }
 
@@ -2456,6 +2570,23 @@ static void strum_hint_unknown_directive(const char *line) {
 // Validation
 // ============================================================================
 
+// NOTE: in place, for output that is all there: a "\r" at the end stays.
+static size_t strum_text_from_bytes(uint8_t *data, size_t size) {
+  assert(data);
+
+  size_t out = 0;
+
+  for (size_t i = 0; i < size; i++) {
+    if (data[i] == '\r' && i + 1 < size && data[i + 1] == '\n') {
+      continue;
+    }
+
+    data[out++] = data[i];
+  }
+
+  return out;
+}
+
 static uint8_t strum_check_stream(const TspecAssertion *assertion, TspecExecResult *result) {
   STRUM_ASSERT_ALL_CASES(TspecAssertionType_Count, 8);
 
@@ -2488,23 +2619,36 @@ static uint8_t strum_check_stream(const TspecAssertion *assertion, TspecExecResu
     return 1;
   }
 
+  // NOTE: a :text assertion is shown the output as it compared it.
+  const uint8_t *head      = stream->head;
+  size_t         head_size = stream->head_size;
+  size_t         total     = stream->total;
+  uint8_t        text_head[STRUM_STREAM_HEAD_SIZE + 1];
+
+  if (matcher->text) {
+    memcpy(text_head, stream->head, stream->head_size + 1);
+    head      = text_head;
+    head_size = strum_text_from_bytes(text_head, stream->head_size);
+    total     = stream->text_total;
+  }
+
   if (matcher->kind == TSPEC_MATCH_CONTAINS) {
     LOGCIE_ERROR("%s does not contain the expected substring", stream->name);
-  } else if (expected->size != stream->total) {
-    LOGCIE_ERROR("%s mismatch: expected %zu bytes, got %zu", stream->name, expected->size, stream->total);
+  } else if (expected->size != total) {
+    LOGCIE_ERROR("%s mismatch: expected %zu bytes, got %zu", stream->name, expected->size, total);
   } else {
     LOGCIE_ERROR("%s mismatch: first difference at byte %zu", stream->name, matcher->diverged_at);
   }
 
-  if (matcher->kind == TSPEC_MATCH_EXACT && matcher->diverged && expected->size != stream->total) {
+  if (matcher->kind == TSPEC_MATCH_EXACT && matcher->diverged && expected->size != total) {
     STRUM_DETAIL("  first difference at byte %zu", matcher->diverged_at);
   }
 
   stream->shown = 1;
 
   strum_log_bytes("expected", expected->data, expected->size, expected->size);
-  strum_log_bytes("actual  ", stream->head, stream->head_size, stream->total);
-  strum_hint_blob_mismatch(expected->data, expected->size, stream->head, stream->total, stream->total <= STRUM_STREAM_HEAD_SIZE);
+  strum_log_bytes("actual  ", head, head_size, total);
+  strum_hint_blob_mismatch(expected->data, expected->size, head, total, stream->total <= STRUM_STREAM_HEAD_SIZE, matcher->text);
 
   return 0;
 }
@@ -2582,7 +2726,7 @@ static uint8_t strum_check_file(const TspecAssertion *assertion, const char *bas
     LOGCIE_ERROR("Content mismatch for '%s'", file->path);
     strum_log_bytes("expected", file->content.data, file->content.size, file->content.size);
     strum_log_bytes("actual  ", actual, got, got);
-    strum_hint_blob_mismatch(file->content.data, file->content.size, actual, got, 1);
+    strum_hint_blob_mismatch(file->content.data, file->content.size, actual, got, 1, 0);
     return 0;
   }
 
@@ -2782,6 +2926,9 @@ static uint8_t strum_finish_command(StrumRunner *runner) {
     return 0;
   }
 
+  strum_stream_finish(&runner->result.out);
+  strum_stream_finish(&runner->result.err);
+
   if (runner->result.start_failure.stage != STRUM_CHILD_OK) {
     strum_log_unshown_streams(&runner->result);
     return 0;
@@ -2937,10 +3084,10 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
       continue;
     }
 
-    TspecDirectiveId id;
-    const char      *rest = NULL;
+    const char              *rest = NULL;
+    const TspecDirectiveDef *def  = tspec_match_directive(line, &rest);
 
-    if (!tspec_match_directive(line, &id, &rest)) {
+    if (!def) {
       LOGCIE_ERROR("%s:%u: Unknown directive '%s'", runner->reader.path, runner->reader.line_number, line);
       strum_hint_unknown_directive(line);
       return 0;
@@ -2949,16 +3096,21 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
     if (!runner->seen_line) {
       runner->seen_line = 1;
 
-      if (!strum_start_version(runner, id == TSPEC_DIR_VERSION ? rest : NULL)) {
+      if (!strum_start_version(runner, def->id == TSPEC_DIR_VERSION ? rest : NULL)) {
         return 0;
       }
 
-      if (id == TSPEC_DIR_VERSION) {
+      if (def->id == TSPEC_DIR_VERSION) {
         continue;
       }
     }
 
-    switch (id) {
+    if (def->since > runner->version) {
+      LOGCIE_ERROR("%s:%u: ':%s' needs ':version %u' as the first line of the file", runner->reader.path, runner->reader.line_number, def->tag, def->since);
+      return 0;
+    }
+
+    switch (def->id) {
       case TSPEC_DIR_VERSION: {
         LOGCIE_ERROR("%s:%u: ':version' has to be the first line of the file", runner->reader.path, runner->reader.line_number);
         return 0;
@@ -3007,7 +3159,7 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
           return 0;
         }
 
-        if (!tspec_parse_command_field(&runner->reader, &runner->cmd, id, rest)) {
+        if (!tspec_parse_command_field(&runner->reader, &runner->cmd, def, rest)) {
           return 0;
         }
 
