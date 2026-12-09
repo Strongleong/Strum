@@ -50,6 +50,7 @@
 #include <windows.h>
 // --
 #include <direct.h>
+#include <fcntl.h>
 #include <io.h>
 #else
 #include <dirent.h>
@@ -3336,6 +3337,13 @@ static void strum_log_init(void) {
 // ============================================================================
 
 int32_t main(int32_t argc, char **argv) {
+#ifdef _WIN32
+  // NOTE: text mode would turn every "\n" strum prints into "\r\n", and
+  // --noescape is meant to print blob bytes as they are.
+  _setmode(_fileno(stdout), _O_BINARY);
+  _setmode(_fileno(stderr), _O_BINARY);
+#endif
+
   strum_log_init();
 
   OptlyFlag flags[] = {
