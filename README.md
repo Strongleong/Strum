@@ -38,6 +38,12 @@ target, `strum` looks for `tests/`; if that directory does not exist there is
 simply nothing to run. A target named on the command line that does not exist
 is an error.
 
+To move a suite to `.tspec` version 2, this lists every line to change:
+
+```sh
+strum --tspec-version 2 --pedantic --dry-run tests
+```
+
 | flag                | meaning                                                       |
 | ---                 | ---                                                           |
 | `-v`, `--verbose`   | show every command and assertion, not just failures           |
@@ -46,6 +52,7 @@ is an error.
 | `-c`, `--color`     | `auto` (default), `always`, `never`                           |
 | `-n`, `--noescape`  | Do not escpae blob content                                    |
 | `--gitignore`       | Generate .gitignore entry for .side_effects folder                 |
+| `-r`, `--dry-run`   | parse and check every file, run nothing                       |
 | `--pedantic`        | warn about what still works but is outdated: a missing `:version` line |
 | `--tspec-version`   | read every file as this `.tspec` version, whatever it declares |
 | `-V`, `--version`   | print the version                                             |

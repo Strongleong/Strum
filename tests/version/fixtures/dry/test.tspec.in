@@ -1,0 +1,5 @@
+:test would_fail
+:command no
+:blob executable 5
+false
+:int return 0

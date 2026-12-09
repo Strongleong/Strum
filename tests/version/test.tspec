@@ -90,3 +90,22 @@ fixtures/v3.tspec.in:2 t
 :int return 0
 :blob stdout_contains 69
 fixtures/v1.tspec.in:1: Declares version 1; change it to ':version 2'
+:test dry_run_still_reports_format_errors
+:command run
+:blob executable 15
+../../out/strum
+:blob args 24
+-r fixtures/bad.tspec.in
+:int return 2
+:blob stdout_contains 46
+fixtures/bad.tspec.in:1: Invalid version 'two'
+:test dry_run_runs_nothing
+:command run
+:blob executable 15
+../../out/strum
+:blob args 36
+--dry-run fixtures/dry/test.tspec.in
+:int return 0
+:blob stdout_contains 39
+tests:    1 found, none run (--dry-run)
+:file_missing 26 fixtures/dry/.side_effects

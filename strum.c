@@ -159,6 +159,9 @@ static uint32_t strum_tspec_version = 0;
 // NOTE: --pedantic: warn about what still works but is outdated.
 static uint8_t strum_pedantic = 0;
 
+// NOTE: --dry-run: parse and check every file, run nothing, change nothing.
+static uint8_t strum_dry_run = 0;
+
 // ============================================================================
 // Types
 // ============================================================================
@@ -2814,7 +2817,10 @@ static uint8_t strum_flush_command(StrumRunner *runner) {
     return 0;
   }
 
-  if (runner->test_failed) {
+  if (strum_dry_run) {
+    LOGCIE_INFO("[%zu] command: %s (not run)", runner->cmd_index, runner->cmd.name);
+    runner->outcome.commands_skipped++;
+  } else if (runner->test_failed) {
     // NOTE: section 7 -- once a command fails, the rest of its test is skipped.
     LOGCIE_INFO("[%zu] command: %s (skipped)", runner->cmd_index, runner->cmd.name);
     runner->outcome.commands_skipped++;
@@ -2856,7 +2862,13 @@ static void strum_conclude_test(StrumRunner *runner) {
     snprintf(label, sizeof(label), "%s:%u %s", runner->reader.path, runner->test_line, runner->test_name);
   }
 
-  if (runner->test_failed) {
+  if (strum_dry_run) {
+    LOGCIE_INFO("%-*s  not run", (int32_t)STRUM_NAME_COLUMN, label);
+
+    if (strum_min_level <= LOGCIE_LEVEL_VERBOSE) {
+      strum_report_flush(&runner->report);
+    }
+  } else if (runner->test_failed) {
     runner->outcome.tests_failed++;
     LOGCIE_ERROR("%-*s  fail", (int32_t)STRUM_NAME_COLUMN, label);
     strum_report_flush(&runner->report);
@@ -3038,7 +3050,7 @@ static uint8_t strum_run_file(const char *path, StrumRunner *runner) {
 
   runner->version = strum_tspec_version ? strum_tspec_version : 1;
 
-  if (!strum_prepare_side_effects(runner)) {
+  if (!strum_dry_run && !strum_prepare_side_effects(runner)) {
     return 0;
   }
 
@@ -3230,6 +3242,13 @@ static void strum_print_summary(const StrumSuite *suite) {
   LOGCIE_INFO(" ");
   LOGCIE_INFO("==================== summary ====================");
   LOGCIE_INFO("files:    %zu total, %zu could not be run (format/setup errors)", suite->files_total, suite->files_errored);
+
+  if (strum_dry_run) {
+    LOGCIE_INFO("tests:    %zu found, none run (--dry-run)", suite->totals.tests_run);
+    LOGCIE_INFO("commands: %zu found, none run", suite->totals.commands_skipped);
+    return;
+  }
+
   LOGCIE_INFO("tests:    %zu total, %zu passed, %zu failed", suite->totals.tests_run, suite->totals.tests_passed, suite->totals.tests_failed);
   LOGCIE_INFO("commands: %zu executed, %zu skipped", suite->totals.commands_run, suite->totals.commands_skipped);
 }
@@ -3441,6 +3460,7 @@ int32_t main(int32_t argc, char **argv) {
     optly_flag_enum("color", 'c', "When to colour output", optly_enum_values("auto", "auto", "always", "never")),
     optly_flag_bool("noescape", 'n', "Do not escape blob content", .value.as_bool = false),
     optly_flag_bool("gitignore", 0, "Generate .gitignore entry for .side_effects folder", .value.as_bool = false),
+    optly_flag_bool("dry-run", 'r', "Parse and check every file, but run nothing", .value.as_bool = false),
     optly_flag_bool("pedantic", 0, "Warn about what still works but is outdated", .value.as_bool = false),
     optly_flag_string("tspec-version", 0, "Read every file as this .tspec version (1 or 2), whatever it declares", .value.as_string = NULL),
     OPTLY_NULL_FLAG,
@@ -3487,6 +3507,7 @@ int32_t main(int32_t argc, char **argv) {
 
   strum_color    = strum_color_from_name(optly_flag_value_enum(&cmd, "color"));
   strum_pedantic = optly_flag_value_bool(&cmd, "pedantic") ? 1 : 0;
+  strum_dry_run  = optly_flag_value_bool(&cmd, "dry-run") ? 1 : 0;
 
   const char *tspec_version = optly_flag_value_string(&cmd, "tspec-version");
 
