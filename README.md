@@ -215,7 +215,11 @@ Planned:
   - Parallel .tspec execution
   - Record mode (saves output of commands as expected)
 
+Maybe someday:
+  - Test matrices (one test run with several sets of values)
+
 Done:
+  - .tspec version 2: `:text`, `:file_text`, `:only`, `:skip`, `@platform`
   - Windows support (MinGW and MSVC)
   - Runs and evaluates .tspec files
 
