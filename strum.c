@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -105,10 +106,10 @@
 #define STRUM_TSPEC_VERSION_MAX 2
 
 static Logcie_LogLevel strum_min_level     = LOGCIE_LEVEL_INFO;
-static uint8_t         strum_color         = 0;
-static uint8_t         strum_noescape      = 0;
-static uint8_t         strum_pedantic      = 0;
-static uint8_t         strum_dry_run       = 0;
+static bool            strum_color         = false;
+static bool            strum_noescape      = false;
+static bool            strum_pedantic      = false;
+static bool            strum_dry_run       = false;
 static uint32_t        strum_tspec_version = 0;
 
 typedef struct StrumPlatform {
@@ -168,7 +169,7 @@ typedef enum TspecAssertionType {
 typedef struct TspecAssertion {
   TspecAssertionType type;
   uint32_t           line;
-  uint8_t            text;
+  bool               text;
   uint8_t            rank;
 
   union {
@@ -199,14 +200,14 @@ typedef struct TspecCommand {
 typedef struct StrumMatcher {
   const TspecAssertion *assertion;
   const TspecBlob      *expected;
-  uint8_t               contains;
-  uint8_t               text;
+  bool                  contains;
+  bool                  text;
 
-  size_t  offset;
-  size_t  diverged_at;
-  uint8_t diverged;
-  uint8_t excess;
-  uint8_t found;
+  size_t offset;
+  size_t diverged_at;
+  bool   diverged;
+  bool   excess;
+  bool   found;
 } StrumMatcher;
 
 // NOTE: keeps the last `overlap` bytes of a read, for a substring split across two reads.
@@ -224,13 +225,13 @@ typedef struct StrumStream {
 
   StrumWindow blob_window;
   StrumWindow text_window;
-  uint8_t     has_text;
-  uint8_t     pending_cr;
+  bool        has_text;
+  bool        pending_cr;
   size_t      text_total;
 
   uint8_t head[STRUM_STREAM_HEAD_SIZE + 1];
   size_t  head_size;
-  uint8_t shown;
+  bool    shown;
 
   size_t total;
 } StrumStream;
@@ -259,7 +260,7 @@ typedef struct StrumChildReport {
 
 typedef struct StrumExecResult {
   int32_t return_code;
-  uint8_t timed_out;
+  bool    timed_out;
 
   StrumChildReport start_failure;
 
@@ -268,30 +269,30 @@ typedef struct StrumExecResult {
 } StrumExecResult;
 
 // NOTE: makes both TspecDirectiveId and tspec_directives. Columns: id, tag, version that added it, :text.
-#define TSPEC_DIRECTIVES(X)                             \
-  X(TEST, "test", 1, 0)                                 \
-  X(COMMAND, "command", 1, 0)                           \
-  X(EXECUTABLE, "blob executable", 1, 0)                \
-  X(ARGS, "blob args", 1, 0)                            \
-  X(TIMEOUT_MS, "int timeout_ms", 1, 0)                 \
-  X(RETURN, "int return", 1, 0)                         \
-  X(STDIN, "blob stdin", 1, 0)                          \
-  X(STDOUT, "blob stdout", 1, 0)                        \
-  X(STDERR, "blob stderr", 1, 0)                        \
-  X(STDOUT_CONTAINS, "blob stdout_contains", 1, 0)      \
-  X(STDERR_CONTAINS, "blob stderr_contains", 1, 0)      \
-  X(TEXT_STDOUT, "text stdout", 2, 1)                   \
-  X(TEXT_STDERR, "text stderr", 2, 1)                   \
-  X(TEXT_STDOUT_CONTAINS, "text stdout_contains", 2, 1) \
-  X(TEXT_STDERR_CONTAINS, "text stderr_contains", 2, 1) \
-  X(FILE, "file", 1, 0)                                 \
-  X(FILE_CONTAINS, "file_contains", 1, 0)               \
-  X(FILE_BLOB, "file_blob", 2, 0)                       \
-  X(FILE_TEXT, "file_text", 2, 1)                       \
-  X(FILE_MISSING, "file_missing", 1, 0)                 \
-  X(VERSION, "version", 1, 0)                           \
-  X(ONLY, "only", 2, 0)                                 \
-  X(SKIP, "skip", 2, 0)
+#define TSPEC_DIRECTIVES(X)                                \
+  X(TEST, "test", 1, false)                                \
+  X(COMMAND, "command", 1, false)                          \
+  X(EXECUTABLE, "blob executable", 1, false)               \
+  X(ARGS, "blob args", 1, false)                           \
+  X(TIMEOUT_MS, "int timeout_ms", 1, false)                \
+  X(RETURN, "int return", 1, false)                        \
+  X(STDIN, "blob stdin", 1, false)                         \
+  X(STDOUT, "blob stdout", 1, false)                       \
+  X(STDERR, "blob stderr", 1, false)                       \
+  X(STDOUT_CONTAINS, "blob stdout_contains", 1, false)     \
+  X(STDERR_CONTAINS, "blob stderr_contains", 1, false)     \
+  X(TEXT_STDOUT, "text stdout", 2, true)                   \
+  X(TEXT_STDERR, "text stderr", 2, true)                   \
+  X(TEXT_STDOUT_CONTAINS, "text stdout_contains", 2, true) \
+  X(TEXT_STDERR_CONTAINS, "text stderr_contains", 2, true) \
+  X(FILE, "file", 1, false)                                \
+  X(FILE_CONTAINS, "file_contains", 1, false)              \
+  X(FILE_BLOB, "file_blob", 2, false)                      \
+  X(FILE_TEXT, "file_text", 2, true)                       \
+  X(FILE_MISSING, "file_missing", 1, false)                \
+  X(VERSION, "version", 1, false)                          \
+  X(ONLY, "only", 2, false)                                \
+  X(SKIP, "skip", 2, false)
 
 typedef enum TspecDirectiveId {
 #define X(id, tag, since, text) TSPEC_DIR_##id,
@@ -304,21 +305,21 @@ typedef struct TspecDirectiveDef {
   const char      *tag;
   size_t           tag_len;
   uint32_t         since;
-  uint8_t          text;
+  bool             text;
 } TspecDirectiveDef;
 
 typedef struct TspecReader {
   FILE       *file;
   const char *path;
   uint32_t    line_number;
-  uint8_t     failed;
+  bool        failed;
   char        line[TSPEC_MAX_LINE_SIZE];
 } TspecReader;
 
 typedef struct StrumReport {
-  char    data[STRUM_REPORT_SIZE];
-  size_t  size;
-  uint8_t overflowed;
+  char   data[STRUM_REPORT_SIZE];
+  size_t size;
+  bool   overflowed;
 } StrumReport;
 
 typedef struct StrumTotals {
@@ -351,12 +352,12 @@ typedef struct StrumRunner {
   char     fail_cmd[TSPEC_MAX_NAME_SIZE];
   uint32_t fail_line;
 
-  uint8_t have_test;
-  uint8_t have_cmd;
-  uint8_t test_failed;
+  bool have_test;
+  bool have_cmd;
+  bool test_failed;
 
-  uint8_t test_off;
-  uint8_t cmd_off;
+  bool test_off;
+  bool cmd_off;
 
   StrumReport report;
 
@@ -375,28 +376,28 @@ static const TspecDirectiveDef tspec_directives[] = {
 #undef X
 };
 
-static uint8_t strum_bytes_contain(const uint8_t *haystack, size_t haystack_size, const uint8_t *needle, size_t needle_size) {
+static bool strum_bytes_contain(const uint8_t *haystack, size_t haystack_size, const uint8_t *needle, size_t needle_size) {
   assert(haystack);
   assert(needle);
 
   if (needle_size == 0) {
-    return 1;
+    return true;
   }
 
   if (needle_size > haystack_size) {
-    return 0;
+    return false;
   }
 
   for (size_t i = 0; i <= haystack_size - needle_size; i++) {
     if (memcmp(haystack + i, needle, needle_size) == 0) {
-      return 1;
+      return true;
     }
   }
 
-  return 0;
+  return false;
 }
 
-static uint8_t strum_join_path(const char *base_dir, const char *rel_path, char *out, size_t out_cap) {
+static bool strum_join_path(const char *base_dir, const char *rel_path, char *out, size_t out_cap) {
   assert(base_dir);
   assert(rel_path);
   assert(out);
@@ -407,13 +408,13 @@ static uint8_t strum_join_path(const char *base_dir, const char *rel_path, char 
   if (written < 0 || (size_t)written >= out_cap) {
     LOGCIE_ERROR("Path too long: '%s/%s'", base_dir, rel_path);
     out[0] = '\0';
-    return 0;
+    return false;
   }
 
-  return 1;
+  return true;
 }
 
-static uint8_t strum_dir_of(const char *path, char *out, size_t out_cap) {
+static bool strum_dir_of(const char *path, char *out, size_t out_cap) {
   assert(path);
   assert(out);
   assert(out_cap > 1);
@@ -423,7 +424,7 @@ static uint8_t strum_dir_of(const char *path, char *out, size_t out_cap) {
   if (!slash) {
     out[0] = '.';
     out[1] = '\0';
-    return 1;
+    return true;
   }
 
   size_t len = (size_t)(slash - path);
@@ -431,17 +432,17 @@ static uint8_t strum_dir_of(const char *path, char *out, size_t out_cap) {
   if (len == 0) {
     out[0] = '/';
     out[1] = '\0';
-    return 1;
+    return true;
   }
 
   if (len >= out_cap) {
     LOGCIE_ERROR("Directory of '%s' is too long (max %zu bytes)", path, out_cap - 1);
-    return 0;
+    return false;
   }
 
   memcpy(out, path, len);
   out[len] = '\0';
-  return 1;
+  return true;
 }
 
 static void strum_copy_name(char *dst, size_t dst_cap, const char *src) {
@@ -488,11 +489,11 @@ static uint64_t strum_time_ms(void) {
 #endif
 }
 
-static uint8_t strum_is_terminal(FILE *stream) {
+static bool strum_is_terminal(FILE *stream) {
 #ifdef _WIN32
-  return _isatty(_fileno(stream)) ? 1 : 0;
+  return _isatty(_fileno(stream));
 #else
-  return isatty(fileno(stream)) ? 1 : 0;
+  return isatty(fileno(stream));
 #endif
 }
 
@@ -503,7 +504,7 @@ typedef enum StrumPathKind {
 } StrumPathKind;
 
 // NOTE: with follow = 0 a symlink counts as a file, so strum_rm_rf never walks into its target.
-static StrumPathKind strum_path_kind(const char *path, uint8_t follow) {
+static StrumPathKind strum_path_kind(const char *path, bool follow) {
   assert(path);
 
 #ifdef _WIN32
@@ -555,23 +556,23 @@ static int32_t strum_remove_file(const char *path) {
 #endif
 }
 
-static uint8_t strum_full_path(const char *path, char *out, size_t out_cap) {
+static bool strum_full_path(const char *path, char *out, size_t out_cap) {
 #ifdef _WIN32
   return _fullpath(out, path, out_cap) != NULL;
 #else
   char resolved[PATH_MAX];
 
   if (!realpath(path, resolved)) {
-    return 0;
+    return false;
   }
 
   if (strlen(resolved) >= out_cap) {
     errno = ENAMETOOLONG;
-    return 0;
+    return false;
   }
 
   strcpy(out, resolved);
-  return 1;
+  return true;
 #endif
 }
 
@@ -579,14 +580,14 @@ typedef struct StrumDir {
 #ifdef _WIN32
   HANDLE           handle;
   WIN32_FIND_DATAA data;
-  uint8_t          has_entry;
+  bool             has_entry;
   char             name[MAX_PATH];
 #else
   DIR *dir;
 #endif
 } StrumDir;
 
-static uint8_t strum_dir_open(StrumDir *dir, const char *path) {
+static bool strum_dir_open(StrumDir *dir, const char *path) {
   assert(dir);
   assert(path);
 
@@ -595,18 +596,18 @@ static uint8_t strum_dir_open(StrumDir *dir, const char *path) {
 
   if (snprintf(pattern, sizeof(pattern), "%s\\*", path) >= (int)sizeof(pattern)) {
     errno = ENAMETOOLONG;
-    return 0;
+    return false;
   }
 
   dir->handle = FindFirstFileA(pattern, &dir->data);
 
   if (dir->handle == INVALID_HANDLE_VALUE) {
     errno = strum_errno_from_win32(GetLastError());
-    return 0;
+    return false;
   }
 
-  dir->has_entry = 1;
-  return 1;
+  dir->has_entry = true;
+  return true;
 #else
   dir->dir = opendir(path);
   return dir->dir != NULL;
@@ -624,7 +625,7 @@ static const char *strum_dir_next(StrumDir *dir) {
 
     const char *name = dir->name;
     snprintf(dir->name, sizeof(dir->name), "%s", dir->data.cFileName);
-    dir->has_entry = FindNextFileA(dir->handle, &dir->data) ? 1 : 0;
+    dir->has_entry = FindNextFileA(dir->handle, &dir->data);
 #else
     struct dirent *entry = readdir(dir->dir);
 
@@ -656,7 +657,7 @@ static void strum_rm_rf(const char *path) {
 
   assert(path);
 
-  StrumPathKind kind = strum_path_kind(path, 0);
+  StrumPathKind kind = strum_path_kind(path, false);
 
   if (kind == STRUM_PATH_NONE) {
     return;
@@ -701,7 +702,7 @@ static const char *tspec_skip_ws(const char *s) {
   return s;
 }
 
-static uint8_t tspec_scan_number(const char *s, long min, long max, long *out, const char **end_out) {
+static bool tspec_scan_number(const char *s, long min, long max, long *out, const char **end_out) {
   assert(s);
   assert(out);
   assert(end_out);
@@ -714,31 +715,31 @@ static uint8_t tspec_scan_number(const char *s, long min, long max, long *out, c
   return end != s && errno != ERANGE && *out >= min && *out <= max;
 }
 
-static uint8_t tspec_parse_int_field(const char *s, int32_t *out) {
+static bool tspec_parse_int_field(const char *s, int32_t *out) {
   long        value;
   const char *end;
 
   if (!tspec_scan_number(s, INT32_MIN, INT32_MAX, &value, &end) || *end != '\0') {
-    return 0;
+    return false;
   }
 
   *out = (int32_t)value;
-  return 1;
+  return true;
 }
 
-static uint8_t tspec_parse_size_field(const char *s, size_t *out) {
+static bool tspec_parse_size_field(const char *s, size_t *out) {
   long        value;
   const char *end;
 
   if (!tspec_scan_number(s, 0, LONG_MAX, &value, &end) || *end != '\0') {
-    return 0;
+    return false;
   }
 
   *out = (size_t)value;
-  return 1;
+  return true;
 }
 
-static uint8_t tspec_reader_open(TspecReader *reader, const char *path) {
+static bool tspec_reader_open(TspecReader *reader, const char *path) {
   LOGCIE_TRACE("tspec_reader_open(%p, \"%s\")", (void *)reader, path);
 
   assert(reader);
@@ -751,10 +752,10 @@ static uint8_t tspec_reader_open(TspecReader *reader, const char *path) {
 
   if (!reader->file) {
     LOGCIE_ERROR("Failed to open '%s': %s", path, strerror(errno));
-    return 0;
+    return false;
   }
 
-  return 1;
+  return true;
 }
 
 static void tspec_reader_close(TspecReader *reader) {
@@ -784,7 +785,7 @@ static const char *tspec_reader_next_line(TspecReader *reader) {
   if (len > 0 && reader->line[len - 1] == '\n') {
     if (len >= 2 && reader->line[len - 2] == '\r') {
       LOGCIE_ERROR("%s:%u: CRLF line endings are not allowed", reader->path, reader->line_number);
-      reader->failed = 1;
+      reader->failed = true;
       return NULL;
     }
 
@@ -794,14 +795,14 @@ static const char *tspec_reader_next_line(TspecReader *reader) {
 
   if (!feof(reader->file)) {
     LOGCIE_ERROR("%s:%u: Control line exceeds %d bytes", reader->path, reader->line_number, TSPEC_MAX_LINE_SIZE - 1);
-    reader->failed = 1;
+    reader->failed = true;
     return NULL;
   }
 
   return reader->line;
 }
 
-static uint8_t tspec_reader_read_payload(TspecReader *reader, size_t size, TspecBlob *out) {
+static bool tspec_reader_read_payload(TspecReader *reader, size_t size, TspecBlob *out) {
   LOGCIE_TRACE("tspec_reader_read_payload(%p, %zu, %p)", (void *)reader, size, (void *)out);
 
   assert(reader);
@@ -811,12 +812,12 @@ static uint8_t tspec_reader_read_payload(TspecReader *reader, size_t size, Tspec
   if (size > TSPEC_MAX_BLOB_SIZE) {
     LOGCIE_ERROR("%s:%u: Payload of %zu bytes exceeds capacity of %d", reader->path, reader->line_number, size, TSPEC_MAX_BLOB_SIZE);
     STRUM_NOTE("raise TSPEC_MAX_BLOB_SIZE if a test legitimately needs a payload this large.");
-    return 0;
+    return false;
   }
 
   if (fread(out->data, 1, size, reader->file) != size) {
     LOGCIE_ERROR("%s:%u: Payload is short: %s", reader->path, reader->line_number, feof(reader->file) ? "unexpected end of file" : strerror(errno));
-    return 0;
+    return false;
   }
 
   out->data[size] = '\0';
@@ -835,16 +836,16 @@ static uint8_t tspec_reader_read_payload(TspecReader *reader, size_t size, Tspec
       STRUM_NOTE("the declared size is probably too small. If the content ends with a newline, count it and leave a blank line after the payload.");
     }
 
-    return 0;
+    return false;
   }
 
   reader->line_number++;
 
   LOGCIE_DEBUG("Read payload (%zu bytes): '%s'", size, out->data);
-  return 1;
+  return true;
 }
 
-static uint8_t tspec_reader_read_blob_field(TspecReader *reader, const char *rest, TspecBlob *out) {
+static bool tspec_reader_read_blob_field(TspecReader *reader, const char *rest, TspecBlob *out) {
   LOGCIE_TRACE("tspec_reader_read_blob_field(%p, \"%s\", %p)", (void *)reader, rest, (void *)out);
 
   assert(reader);
@@ -855,7 +856,7 @@ static uint8_t tspec_reader_read_blob_field(TspecReader *reader, const char *res
 
   if (!tspec_parse_size_field(rest, &size)) {
     LOGCIE_ERROR("%s:%u: Invalid blob size '%s'", reader->path, reader->line_number, rest);
-    return 0;
+    return false;
   }
 
   return tspec_reader_read_payload(reader, size, out);
@@ -928,21 +929,21 @@ static TspecAssertion *tspec_cmd_next_assertion(const TspecReader *reader, Tspec
   return assertion;
 }
 
-static uint8_t tspec_check_text(const TspecReader *reader, uint32_t line, const TspecBlob *blob) {
+static bool tspec_check_text(const TspecReader *reader, uint32_t line, const TspecBlob *blob) {
   assert(reader);
   assert(blob);
 
   if (memchr(blob->data, '\r', blob->size) || memchr(blob->data, '\0', blob->size)) {
     LOGCIE_ERROR("%s:%u: Text cannot hold a carriage return or a NUL byte", reader->path, line);
     STRUM_NOTE("use :blob to match those bytes exactly.");
-    return 0;
+    return false;
   }
 
-  return 1;
+  return true;
 }
 
-static uint8_t tspec_parse_blob_assertion(TspecReader *reader, TspecCommand *cmd, const char *rest, TspecAssertionType type, uint8_t text) {
-  LOGCIE_TRACE("tspec_parse_blob_assertion(%p, %p, \"%s\", %d, %u)", (void *)reader, (void *)cmd, rest, type, text);
+static bool tspec_parse_blob_assertion(TspecReader *reader, TspecCommand *cmd, const char *rest, TspecAssertionType type, bool text) {
+  LOGCIE_TRACE("tspec_parse_blob_assertion(%p, %p, \"%s\", %d, %d)", (void *)reader, (void *)cmd, rest, type, text);
 
   assert(reader);
   assert(cmd);
@@ -951,20 +952,20 @@ static uint8_t tspec_parse_blob_assertion(TspecReader *reader, TspecCommand *cmd
   TspecAssertion *assertion = tspec_cmd_next_assertion(reader, cmd, type);
 
   if (!assertion || !tspec_reader_read_blob_field(reader, rest, &assertion->value.as_blob)) {
-    return 0;
+    return false;
   }
 
   assertion->text = text;
 
   if (text && !tspec_check_text(reader, assertion->line, &assertion->value.as_blob)) {
-    return 0;
+    return false;
   }
 
   cmd->assertion_count++;
-  return 1;
+  return true;
 }
 
-static uint8_t tspec_parse_file_assertion(TspecReader *reader, TspecCommand *cmd, const TspecDirectiveDef *def, const char *rest, TspecAssertionType type) {
+static bool tspec_parse_file_assertion(TspecReader *reader, TspecCommand *cmd, const TspecDirectiveDef *def, const char *rest, TspecAssertionType type) {
   LOGCIE_TRACE("tspec_parse_file_assertion(%p, %p, \"%s\", \"%s\", %d)", (void *)reader, (void *)cmd, def->tag, rest, type);
 
   assert(reader);
@@ -975,7 +976,7 @@ static uint8_t tspec_parse_file_assertion(TspecReader *reader, TspecCommand *cmd
   TspecAssertion *assertion = tspec_cmd_next_assertion(reader, cmd, type);
 
   if (!assertion) {
-    return 0;
+    return false;
   }
 
   TspecFile  *file = &assertion->value.as_file;
@@ -984,7 +985,7 @@ static uint8_t tspec_parse_file_assertion(TspecReader *reader, TspecCommand *cmd
 
   if (!tspec_scan_number(rest, 0, sizeof(file->path) - 1, &size, &path) || *path != ' ' || strlen(path + 1) < (size_t)size) {
     LOGCIE_ERROR("%s:%u: :%s needs a byte count, a space and a path that long", reader->path, reader->line_number, def->tag);
-    return 0;
+    return false;
   }
 
   memcpy(file->path, path + 1, (size_t)size);
@@ -998,30 +999,30 @@ static uint8_t tspec_parse_file_assertion(TspecReader *reader, TspecCommand *cmd
 
     if (*rest != ' ') {
       LOGCIE_ERROR("%s:%u: %s is missing its content size", reader->path, reader->line_number, def->tag);
-      return 0;
+      return false;
     }
 
     if (!tspec_parse_size_field(rest + 1, &content_size)) {
       LOGCIE_ERROR("%s:%u: Invalid content size '%s' for %s", reader->path, reader->line_number, rest + 1, def->tag);
-      return 0;
+      return false;
     }
 
     if (!tspec_reader_read_payload(reader, content_size, &file->content)) {
-      return 0;
+      return false;
     }
 
     assertion->text = def->text;
 
     if (assertion->text && !tspec_check_text(reader, assertion->line, &file->content)) {
-      return 0;
+      return false;
     }
   }
 
   cmd->assertion_count++;
-  return 1;
+  return true;
 }
 
-static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd, const TspecDirectiveDef *def, const char *rest) {
+static bool tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd, const TspecDirectiveDef *def, const char *rest) {
   LOGCIE_TRACE("tspec_parse_command_field(%p, %p, \"%s\", \"%s\")", (void *)reader, (void *)cmd, def->tag, rest);
 
   assert(reader);
@@ -1046,33 +1047,33 @@ static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd,
     case TSPEC_DIR_TIMEOUT_MS: {
       if (!tspec_parse_int_field(rest, &cmd->timeout_ms)) {
         LOGCIE_ERROR("%s:%u: Invalid timeout_ms '%s'", reader->path, reader->line_number, rest);
-        return 0;
+        return false;
       }
 
       cmd->timeout_line = reader->line_number;
       LOGCIE_VERBOSE("Timeout for '%s' set to %dms", cmd->name, cmd->timeout_ms);
-      return 1;
+      return true;
     }
 
     case TSPEC_DIR_RETURN: {
       TspecAssertion *assertion = tspec_cmd_next_assertion(reader, cmd, TSPEC_ASSERT_RETURN);
 
       if (!assertion) {
-        return 0;
+        return false;
       }
 
       if (!tspec_parse_int_field(rest, &assertion->value.as_int)) {
         LOGCIE_ERROR("%s:%u: Invalid return value '%s'", reader->path, reader->line_number, rest);
-        return 0;
+        return false;
       }
 
       cmd->assertion_count++;
-      return 1;
+      return true;
     }
 
     case TSPEC_DIR_STDIN: {
       LOGCIE_ERROR("%s:%u: stdin is reserved by the format and not supported", reader->path, reader->line_number);
-      return 0;
+      return false;
     }
 
     case TSPEC_DIR_TEXT_STDOUT:
@@ -1100,7 +1101,7 @@ static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd,
   }
 
   LOGCIE_ERROR("%s:%u: Directive is not valid inside a command", reader->path, reader->line_number);
-  return 0;
+  return false;
 }
 
 static void strum_stream_init(StrumStream *stream, const char *name, const TspecCommand *cmd, TspecAssertionType exact_type, TspecAssertionType contains_type) {
@@ -1126,7 +1127,7 @@ static void strum_stream_init(StrumStream *stream, const char *name, const Tspec
     matcher->text      = assertion->text;
 
     if (matcher->text) {
-      stream->has_text = 1;
+      stream->has_text = true;
     }
 
     if (!matcher->contains) {
@@ -1134,7 +1135,7 @@ static void strum_stream_init(StrumStream *stream, const char *name, const Tspec
     }
 
     if (matcher->expected->size == 0) {
-      matcher->found = 1;
+      matcher->found = true;
       continue;
     }
 
@@ -1173,7 +1174,7 @@ static void strum_matcher_feed_exact(StrumMatcher *matcher, const uint8_t *data,
 
   for (size_t i = 0; i < compare; i++) {
     if (data[i] != expected->data[matcher->offset + i]) {
-      matcher->diverged    = 1;
+      matcher->diverged    = true;
       matcher->diverged_at = matcher->offset + i;
       return;
     }
@@ -1182,11 +1183,11 @@ static void strum_matcher_feed_exact(StrumMatcher *matcher, const uint8_t *data,
   matcher->offset += compare;
 
   if (size > compare) {
-    matcher->excess = 1;
+    matcher->excess = true;
   }
 }
 
-static uint8_t strum_matcher_passed(const StrumMatcher *matcher) {
+static bool strum_matcher_passed(const StrumMatcher *matcher) {
   assert(matcher);
 
   if (matcher->contains) {
@@ -1196,13 +1197,13 @@ static uint8_t strum_matcher_passed(const StrumMatcher *matcher) {
   return !matcher->diverged && !matcher->excess && matcher->offset == matcher->expected->size;
 }
 
-static void strum_stream_match(StrumStream *stream, uint8_t text, const uint8_t *data, size_t size) {
+static void strum_stream_match(StrumStream *stream, bool text, const uint8_t *data, size_t size) {
   assert(stream);
   assert(data);
   assert(size <= STRUM_READ_CHUNK);
 
   StrumWindow *window    = text ? &stream->text_window : &stream->blob_window;
-  uint8_t      searching = 0;
+  bool         searching = false;
 
   for (size_t i = 0; i < stream->matcher_count; i++) {
     StrumMatcher *matcher = &stream->matchers[i];
@@ -1217,7 +1218,7 @@ static void strum_stream_match(StrumStream *stream, uint8_t text, const uint8_t 
     }
 
     if (!matcher->found) {
-      searching = 1;
+      searching = true;
     }
   }
 
@@ -1236,7 +1237,7 @@ static void strum_stream_match(StrumStream *stream, uint8_t text, const uint8_t 
     }
 
     if (strum_bytes_contain(window->data, window->size, matcher->expected->data, matcher->expected->size)) {
-      matcher->found = 1;
+      matcher->found = true;
     }
   }
 
@@ -1248,7 +1249,7 @@ static void strum_stream_match(StrumStream *stream, uint8_t text, const uint8_t 
 
 static void strum_stream_match_text(StrumStream *stream, const uint8_t *data, size_t size) {
   stream->text_total += size;
-  strum_stream_match(stream, 1, data, size);
+  strum_stream_match(stream, true, data, size);
 }
 
 static void strum_stream_feed(StrumStream *stream, const uint8_t *data, size_t size) {
@@ -1267,7 +1268,7 @@ static void strum_stream_feed(StrumStream *stream, const uint8_t *data, size_t s
     stream->head[stream->head_size] = '\0';
   }
 
-  strum_stream_match(stream, 0, data, size);
+  strum_stream_match(stream, false, data, size);
 
   if (!stream->has_text || size == 0) {
     return;
@@ -1278,14 +1279,14 @@ static void strum_stream_feed(StrumStream *stream, const uint8_t *data, size_t s
     strum_stream_match_text(stream, (const uint8_t *)"\r", 1);
   }
 
-  stream->pending_cr = 0;
+  stream->pending_cr = false;
 
   uint8_t text[STRUM_READ_CHUNK];
   size_t  text_size = 0;
 
   for (size_t i = 0; i < size; i++) {
     if (stream->pending_cr) {
-      stream->pending_cr = 0;
+      stream->pending_cr = false;
 
       if (data[i] != '\n') {
         text[text_size++] = '\r';
@@ -1293,7 +1294,7 @@ static void strum_stream_feed(StrumStream *stream, const uint8_t *data, size_t s
     }
 
     if (data[i] == '\r') {
-      stream->pending_cr = 1;
+      stream->pending_cr = true;
       continue;
     }
 
@@ -1307,14 +1308,14 @@ static void strum_stream_finish(StrumStream *stream) {
   assert(stream);
 
   if (stream->pending_cr) {
-    stream->pending_cr = 0;
+    stream->pending_cr = false;
     strum_stream_match_text(stream, (const uint8_t *)"\r", 1);
   }
 }
 
 static_assert(TSPEC_MAX_ARGV >= 2, "argv needs room for the executable and its NULL");
 
-static uint8_t strum_build_argv(const TspecCommand *cmd, char storage[][TSPEC_MAX_ARG_SIZE], char *argv[TSPEC_MAX_ARGV]) {
+static bool strum_build_argv(const TspecCommand *cmd, char storage[][TSPEC_MAX_ARG_SIZE], char *argv[TSPEC_MAX_ARGV]) {
   assert(cmd);
   assert(storage);
   assert(argv);
@@ -1336,12 +1337,12 @@ static uint8_t strum_build_argv(const TspecCommand *cmd, char storage[][TSPEC_MA
 
     if (argc + 1 >= TSPEC_MAX_ARGV) {
       LOGCIE_ERROR("Command '%s' has too many arguments (max %d)", cmd->name, TSPEC_MAX_ARGV - 2);
-      return 0;
+      return false;
     }
 
-    char   *out      = storage[argc - 1];
-    char   *out_end  = out + TSPEC_MAX_ARG_SIZE - 1;
-    uint8_t in_quote = 0;
+    char *out      = storage[argc - 1];
+    char *out_end  = out + TSPEC_MAX_ARG_SIZE - 1;
+    bool  in_quote = false;
 
     argv[argc++] = out;
 
@@ -1359,7 +1360,7 @@ static uint8_t strum_build_argv(const TspecCommand *cmd, char storage[][TSPEC_MA
 
       if (out >= out_end) {
         LOGCIE_ERROR("Argument in '%s' exceeds %d bytes", cmd->name, TSPEC_MAX_ARG_SIZE - 1);
-        return 0;
+        return false;
       }
 
       *out++ = c;
@@ -1373,19 +1374,19 @@ static uint8_t strum_build_argv(const TspecCommand *cmd, char storage[][TSPEC_MA
   }
 
   argv[argc] = NULL;
-  return 1;
+  return true;
 }
 
 #ifdef _WIN32
 // NOTE: CreateProcess takes one string, split again by the child: a quote in an argument is \",
 // and backslashes before a quote are doubled. _spawnv quotes nothing, so it is no use.
-static uint8_t strum_build_command_line(char *const argv[], char *out, size_t cap) {
+static bool strum_build_command_line(char *const argv[], char *out, size_t cap) {
   size_t len = 0;
 
 #define PUT(ch)              \
   do {                       \
     if (len + 1 >= cap) {    \
-      return 0;              \
+      return false;          \
     }                        \
     out[len++] = (char)(ch); \
   } while (0)
@@ -1397,7 +1398,7 @@ static uint8_t strum_build_command_line(char *const argv[], char *out, size_t ca
 
     const char *arg = argv[i];
 
-    uint8_t quote = (arg[0] == '\0' || strpbrk(arg, " \t\"") != NULL);
+    bool quote = (arg[0] == '\0' || strpbrk(arg, " \t\"") != NULL);
 
     if (quote) {
       PUT('"');
@@ -1437,7 +1438,7 @@ static uint8_t strum_build_command_line(char *const argv[], char *out, size_t ca
   }
 
   out[len] = '\0';
-  return 1;
+  return true;
 
 #undef PUT
 }
@@ -1446,29 +1447,29 @@ static uint8_t strum_build_command_line(char *const argv[], char *out, size_t ca
 #define STRUM_COMMAND_LINE_MAX_SIZE 32768
 
 // NOTE: CreateProcess would look in System32 before PATH, where "bash" is WSL's launcher.
-static uint8_t strum_resolve_executable(const char *name, const char *base_dir, char *out, size_t out_cap) {
+static bool strum_resolve_executable(const char *name, const char *base_dir, char *out, size_t out_cap) {
   assert(name);
   assert(base_dir);
   assert(out);
 
   if (strpbrk(name, "/\\")) {
-    uint8_t absolute = name[0] == '/' || name[0] == '\\' || (name[0] != '\0' && name[1] == ':');
+    bool absolute = name[0] == '/' || name[0] == '\\' || (name[0] != '\0' && name[1] == ':');
 
     if (absolute) {
       snprintf(out, out_cap, "%s", name);
     } else if (!strum_join_path(base_dir, name, out, out_cap)) {
-      return 0;
+      return false;
     }
 
-    if (strum_path_kind(out, 1) == STRUM_PATH_NONE && strlen(out) + 4 < out_cap) {
+    if (strum_path_kind(out, true) == STRUM_PATH_NONE && strlen(out) + 4 < out_cap) {
       strcat(out, ".exe");
 
-      if (strum_path_kind(out, 1) == STRUM_PATH_NONE) {
+      if (strum_path_kind(out, true) == STRUM_PATH_NONE) {
         out[strlen(out) - 4] = '\0';
       }
     }
 
-    return 1;
+    return true;
   }
 
   const char *path = getenv("PATH");
@@ -1483,8 +1484,8 @@ static uint8_t strum_resolve_executable(const char *name, const char *base_dir, 
       snprintf(dir, sizeof(dir), "%.*s", (int)len, path);
 
       for (size_t i = 0; i < STRUM_ARRAY_LEN(suffixes); i++) {
-        if (snprintf(out, out_cap, "%s\\%s%s", dir, name, suffixes[i]) < (int)out_cap && strum_path_kind(out, 1) == STRUM_PATH_FILE) {
-          return 1;
+        if (snprintf(out, out_cap, "%s\\%s%s", dir, name, suffixes[i]) < (int)out_cap && strum_path_kind(out, true) == STRUM_PATH_FILE) {
+          return true;
         }
       }
     }
@@ -1492,14 +1493,14 @@ static uint8_t strum_resolve_executable(const char *name, const char *base_dir, 
     path += len + (path[len] == ';');
   }
 
-  return 0;
+  return false;
 }
 
-static uint8_t strum_pipe_drain(HANDLE pipe, StrumStream *stream) {
+static bool strum_pipe_drain(HANDLE pipe, StrumStream *stream) {
   assert(stream);
 
   uint8_t chunk[STRUM_READ_CHUNK];
-  uint8_t got = 0;
+  bool    got = false;
 
   for (;;) {
     DWORD available = 0;
@@ -1515,7 +1516,7 @@ static uint8_t strum_pipe_drain(HANDLE pipe, StrumStream *stream) {
     }
 
     strum_stream_feed(stream, chunk, n);
-    got = 1;
+    got = true;
   }
 }
 
@@ -1553,12 +1554,12 @@ static void strum_start_failed(StrumExecResult *result, StrumChildStage stage, D
   result->start_failure.error = strum_errno_from_win32(error);
 }
 
-static uint8_t strum_spawn(const TspecCommand *cmd, char *argv[], const char *base_dir, StrumExecResult *result) {
+static bool strum_spawn(const TspecCommand *cmd, char *argv[], const char *base_dir, StrumExecResult *result) {
   char command_line[STRUM_COMMAND_LINE_MAX_SIZE];
 
   if (!strum_build_command_line(argv, command_line, sizeof(command_line))) {
     LOGCIE_ERROR("Command line for '%s' is longer than Windows allows", cmd->name);
-    return 0;
+    return false;
   }
 
   LOGCIE_DEBUG("Command line: '%s'", command_line);
@@ -1567,7 +1568,7 @@ static uint8_t strum_spawn(const TspecCommand *cmd, char *argv[], const char *ba
 
   if (!strum_resolve_executable(argv[0], base_dir, application, sizeof(application))) {
     strum_start_failed(result, STRUM_CHILD_EXEC, ERROR_FILE_NOT_FOUND);
-    return 1;
+    return true;
   }
 
   LOGCIE_DEBUG("Executable: '%s'", application);
@@ -1578,7 +1579,7 @@ static uint8_t strum_spawn(const TspecCommand *cmd, char *argv[], const char *ba
   if (!CreatePipe(&p.out_read, &p.out_write, &inherit, STRUM_PIPE_SIZE) || !CreatePipe(&p.err_read, &p.err_write, &inherit, STRUM_PIPE_SIZE)) {
     LOGCIE_ERROR("CreatePipe failed for '%s' (error %lu)", cmd->name, (unsigned long)GetLastError());
     strum_win_process_close(&p);
-    return 0;
+    return false;
   }
 
   // NOTE: the child must not inherit the read ends, or the pipes never look empty.
@@ -1590,7 +1591,7 @@ static uint8_t strum_spawn(const TspecCommand *cmd, char *argv[], const char *ba
   if (p.null_in == INVALID_HANDLE_VALUE) {
     strum_start_failed(result, STRUM_CHILD_STDIN, GetLastError());
     strum_win_process_close(&p);
-    return 1;
+    return true;
   }
 
   // NOTE: a job holds the whole tree, so a timeout also kills grandchildren.
@@ -1624,7 +1625,7 @@ static uint8_t strum_spawn(const TspecCommand *cmd, char *argv[], const char *ba
     DWORD error = GetLastError();
     strum_start_failed(result, error == ERROR_DIRECTORY ? STRUM_CHILD_CHDIR : STRUM_CHILD_EXEC, error);
     strum_win_process_close(&p);
-    return 1;
+    return true;
   }
 
   p.process = info.hProcess;
@@ -1659,7 +1660,7 @@ static uint8_t strum_spawn(const TspecCommand *cmd, char *argv[], const char *ba
         }
 
         WaitForSingleObject(p.process, INFINITE);
-        result->timed_out = 1;
+        result->timed_out = true;
         break;
       }
 
@@ -1668,8 +1669,8 @@ static uint8_t strum_spawn(const TspecCommand *cmd, char *argv[], const char *ba
       }
     }
 
-    uint8_t got = strum_pipe_drain(p.out_read, &result->out);
-    got         = strum_pipe_drain(p.err_read, &result->err) || got;
+    bool got = strum_pipe_drain(p.out_read, &result->out);
+    got      = strum_pipe_drain(p.err_read, &result->err) || got;
 
     // NOTE: no pause while output is flowing, so a full pipe never waits on us.
     DWORD waited = WaitForSingleObject(p.process, got ? 0 : wait_ms);
@@ -1681,7 +1682,7 @@ static uint8_t strum_spawn(const TspecCommand *cmd, char *argv[], const char *ba
     if (waited == WAIT_FAILED) {
       LOGCIE_ERROR("Waiting for '%s' failed (error %lu)", cmd->name, (unsigned long)GetLastError());
       strum_win_process_close(&p);
-      return 0;
+      return false;
     }
   }
 
@@ -1702,7 +1703,7 @@ static uint8_t strum_spawn(const TspecCommand *cmd, char *argv[], const char *ba
   }
 
   strum_win_process_close(&p);
-  return 1;
+  return true;
 }
 #else
 static void strum_set_nonblocking(int32_t fd) {
@@ -1782,14 +1783,14 @@ static void strum_close_pipes(int32_t pipes[STRUM_PIPE_COUNT][2]) {
   }
 }
 
-static uint8_t strum_spawn(const TspecCommand *cmd, char *argv[], const char *base_dir, StrumExecResult *result) {
+static bool strum_spawn(const TspecCommand *cmd, char *argv[], const char *base_dir, StrumExecResult *result) {
   int32_t pipes[STRUM_PIPE_COUNT][2] = {{-1, -1}, {-1, -1}, {-1, -1}};
 
   for (size_t i = 0; i < STRUM_PIPE_COUNT; i++) {
     if (pipe(pipes[i]) == -1) {
       LOGCIE_ERROR("pipe failed for '%s': %s", cmd->name, strerror(errno));
       strum_close_pipes(pipes);
-      return 0;
+      return false;
     }
   }
 
@@ -1797,7 +1798,7 @@ static uint8_t strum_spawn(const TspecCommand *cmd, char *argv[], const char *ba
   if (fcntl(pipes[STRUM_PIPE_REPORT][1], F_SETFD, FD_CLOEXEC) == -1) {
     LOGCIE_ERROR("fcntl(FD_CLOEXEC) failed for '%s': %s", cmd->name, strerror(errno));
     strum_close_pipes(pipes);
-    return 0;
+    return false;
   }
 
   pid_t pid = fork();
@@ -1805,7 +1806,7 @@ static uint8_t strum_spawn(const TspecCommand *cmd, char *argv[], const char *ba
   if (pid == -1) {
     LOGCIE_ERROR("fork failed for '%s': %s", cmd->name, strerror(errno));
     strum_close_pipes(pipes);
-    return 0;
+    return false;
   }
 
   if (pid == 0) {
@@ -1881,7 +1882,7 @@ static uint8_t strum_spawn(const TspecCommand *cmd, char *argv[], const char *ba
           LOGCIE_ERROR("waitpid after kill failed: %s", strerror(errno));
         }
 
-        result->timed_out = 1;
+        result->timed_out = true;
         break;
       }
 
@@ -1905,7 +1906,7 @@ static uint8_t strum_spawn(const TspecCommand *cmd, char *argv[], const char *ba
       LOGCIE_ERROR("waitpid failed for '%s': %s", cmd->name, strerror(errno));
       close(out_fd);
       close(err_fd);
-      return 0;
+      return false;
     }
   }
 
@@ -1930,7 +1931,7 @@ static uint8_t strum_spawn(const TspecCommand *cmd, char *argv[], const char *ba
     LOGCIE_ERROR("'%s' terminated abnormally", cmd->name);
   }
 
-  return 1;
+  return true;
 }
 #endif
 
@@ -1958,7 +1959,7 @@ static void strum_report_start_failure(const TspecCommand *cmd, const char *base
   }
 }
 
-static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_dir, StrumExecResult *result) {
+static bool strum_execute_command(const TspecCommand *cmd, const char *base_dir, StrumExecResult *result) {
   LOGCIE_TRACE("strum_execute_command(%p, \"%s\", %p)", (void *)cmd, base_dir, (void *)result);
 
   assert(cmd);
@@ -1966,7 +1967,7 @@ static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_d
   assert(result);
 
   result->return_code   = 0;
-  result->timed_out     = 0;
+  result->timed_out     = false;
   result->start_failure = (StrumChildReport){STRUM_CHILD_OK, 0};
 
   strum_stream_init(&result->out, "stdout", cmd, TSPEC_ASSERT_STDOUT, TSPEC_ASSERT_STDOUT_CONTAINS);
@@ -1978,7 +1979,7 @@ static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_d
   char  argv_storage[TSPEC_MAX_ARGV][TSPEC_MAX_ARG_SIZE];
 
   if (!strum_build_argv(cmd, argv_storage, argv)) {
-    return 0;
+    return false;
   }
 
   for (size_t i = 0; argv[i] != NULL; i++) {
@@ -1990,7 +1991,7 @@ static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_d
   }
 
   if (!strum_spawn(cmd, argv, base_dir, result)) {
-    return 0;
+    return false;
   }
 
   strum_stream_finish(&result->out);
@@ -2002,10 +2003,10 @@ static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_d
 
   LOGCIE_DEBUG("stdout (%zu bytes): '%s'", result->out.total, result->out.head);
   LOGCIE_DEBUG("stderr (%zu bytes): '%s'", result->err.total, result->err.head);
-  return 1;
+  return true;
 }
 
-static uint8_t strum_ends_with_newline(const uint8_t *data, size_t size) {
+static bool strum_ends_with_newline(const uint8_t *data, size_t size) {
   return size > 0 && data[size - 1] == '\n';
 }
 
@@ -2073,7 +2074,7 @@ static void strum_log_bytes(const char *label, const uint8_t *data, size_t size,
   STRUM_DETAIL("  %s (%zu bytes): '%s'", label, total, escaped);
 }
 
-static void strum_hint_blob_mismatch(const uint8_t *expected, size_t expected_size, const uint8_t *actual, size_t actual_size, uint8_t actual_complete, uint8_t text) {
+static void strum_hint_blob_mismatch(const uint8_t *expected, size_t expected_size, const uint8_t *actual, size_t actual_size, bool actual_complete, bool text) {
   assert(expected);
   assert(actual);
 
@@ -2106,7 +2107,7 @@ static void strum_hint_return_code(int32_t actual) {
   }
 }
 
-static void strum_hint_file_path(const char *path, const char *base_dir, uint8_t expected_to_exist) {
+static void strum_hint_file_path(const char *path, const char *base_dir, bool expected_to_exist) {
   assert(path);
   assert(base_dir);
 
@@ -2158,19 +2159,19 @@ static size_t strum_text_from_bytes(uint8_t *data, size_t size) {
   return out;
 }
 
-static uint8_t strum_check_stream(const TspecAssertion *assertion, StrumExecResult *result) {
+static bool strum_check_stream(const TspecAssertion *assertion, StrumExecResult *result) {
   assert(assertion);
   assert(result);
 
   const TspecBlob    *expected = &assertion->value.as_blob;
-  uint8_t             is_out   = assertion->type == TSPEC_ASSERT_STDOUT || assertion->type == TSPEC_ASSERT_STDOUT_CONTAINS;
+  bool                is_out   = assertion->type == TSPEC_ASSERT_STDOUT || assertion->type == TSPEC_ASSERT_STDOUT_CONTAINS;
   StrumStream        *stream   = is_out ? &result->out : &result->err;
   const StrumMatcher *matcher  = strum_stream_matcher(stream, assertion);
 
   assert(matcher);
 
   if (strum_matcher_passed(matcher)) {
-    return 1;
+    return true;
   }
 
   const uint8_t *head      = stream->head;
@@ -2197,16 +2198,16 @@ static uint8_t strum_check_stream(const TspecAssertion *assertion, StrumExecResu
     STRUM_DETAIL("  first difference at byte %zu", matcher->diverged_at);
   }
 
-  stream->shown = 1;
+  stream->shown = true;
 
   strum_log_bytes("expected", expected->data, expected->size, expected->size);
   strum_log_bytes("actual  ", head, head_size, total);
   strum_hint_blob_mismatch(expected->data, expected->size, head, total, stream->total <= STRUM_STREAM_HEAD_SIZE, matcher->text);
 
-  return 0;
+  return false;
 }
 
-static uint8_t strum_check_file(const TspecAssertion *assertion, const char *base_dir) {
+static bool strum_check_file(const TspecAssertion *assertion, const char *base_dir) {
   LOGCIE_TRACE("strum_check_file(%p, \"%s\")", (void *)assertion, base_dir);
 
   assert(assertion);
@@ -2217,27 +2218,27 @@ static uint8_t strum_check_file(const TspecAssertion *assertion, const char *bas
   char full_path[PATH_MAX];
 
   if (!strum_join_path(base_dir, file->path, full_path, sizeof(full_path))) {
-    return 0;
+    return false;
   }
 
   if (assertion->type == TSPEC_ASSERT_FILE_MISSING) {
-    if (strum_path_kind(full_path, 1) != STRUM_PATH_NONE) {
+    if (strum_path_kind(full_path, true) != STRUM_PATH_NONE) {
       LOGCIE_ERROR("Expected '%s' to be missing, but it exists", file->path);
-      strum_hint_file_path(file->path, base_dir, 0);
-      return 0;
+      strum_hint_file_path(file->path, base_dir, false);
+      return false;
     }
 
-    return 1;
+    return true;
   }
 
   if (assertion->type == TSPEC_ASSERT_FILE) {
-    if (strum_path_kind(full_path, 1) == STRUM_PATH_NONE) {
+    if (strum_path_kind(full_path, true) == STRUM_PATH_NONE) {
       LOGCIE_ERROR("Expected '%s' to exist: %s", file->path, strerror(errno));
-      strum_hint_file_path(file->path, base_dir, 1);
-      return 0;
+      strum_hint_file_path(file->path, base_dir, true);
+      return false;
     }
 
-    return 1;
+    return true;
   }
 
   assert(assertion->type == TSPEC_ASSERT_FILE_CONTAINS);
@@ -2246,8 +2247,8 @@ static uint8_t strum_check_file(const TspecAssertion *assertion, const char *bas
 
   if (!f) {
     LOGCIE_ERROR("Expected '%s' to exist: %s", file->path, strerror(errno));
-    strum_hint_file_path(file->path, base_dir, 1);
-    return 0;
+    strum_hint_file_path(file->path, base_dir, true);
+    return false;
   }
 
   long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
@@ -2255,7 +2256,7 @@ static uint8_t strum_check_file(const TspecAssertion *assertion, const char *bas
   if (size < 0) {
     LOGCIE_ERROR("Could not read '%s': %s", file->path, strerror(errno));
     fclose(f);
-    return 0;
+    return false;
   }
 
   rewind(f);
@@ -2271,7 +2272,7 @@ static uint8_t strum_check_file(const TspecAssertion *assertion, const char *bas
     }
 
     fclose(f);
-    return 0;
+    return false;
   }
 
   uint8_t actual[2 * TSPEC_MAX_BLOB_SIZE];
@@ -2286,11 +2287,11 @@ static uint8_t strum_check_file(const TspecAssertion *assertion, const char *bas
     LOGCIE_ERROR("Content mismatch for '%s'", file->path);
     strum_log_bytes("expected", file->content.data, file->content.size, file->content.size);
     strum_log_bytes("actual  ", actual, got, got);
-    strum_hint_blob_mismatch(file->content.data, file->content.size, actual, got, 1, assertion->text);
-    return 0;
+    strum_hint_blob_mismatch(file->content.data, file->content.size, actual, got, true, assertion->text);
+    return false;
   }
 
-  return 1;
+  return true;
 }
 
 static void strum_log_unshown_streams(StrumExecResult *result) {
@@ -2298,16 +2299,16 @@ static void strum_log_unshown_streams(StrumExecResult *result) {
 
   if (!result->out.shown && result->out.total > 0) {
     strum_log_bytes("stdout  ", result->out.head, result->out.head_size, result->out.total);
-    result->out.shown = 1;
+    result->out.shown = true;
   }
 
   if (!result->err.shown && result->err.total > 0) {
     strum_log_bytes("stderr  ", result->err.head, result->err.head_size, result->err.total);
-    result->err.shown = 1;
+    result->err.shown = true;
   }
 }
 
-static uint8_t strum_validate_assertions(const TspecCommand *cmd, StrumExecResult *result, const char *base_dir, uint32_t *fail_line) {
+static bool strum_validate_assertions(const TspecCommand *cmd, StrumExecResult *result, const char *base_dir, uint32_t *fail_line) {
   LOGCIE_TRACE("strum_validate_assertions(%p, %p, \"%s\")", (void *)cmd, (void *)result, base_dir);
 
   assert(cmd);
@@ -2325,7 +2326,7 @@ static uint8_t strum_validate_assertions(const TspecCommand *cmd, StrumExecResul
         if (result->return_code != assertion->value.as_int) {
           LOGCIE_ERROR("Expected return code %d but got %d", assertion->value.as_int, result->return_code);
           strum_hint_return_code(result->return_code);
-          return 0;
+          return false;
         }
 
         break;
@@ -2336,7 +2337,7 @@ static uint8_t strum_validate_assertions(const TspecCommand *cmd, StrumExecResul
       case TSPEC_ASSERT_STDOUT_CONTAINS:
       case TSPEC_ASSERT_STDERR_CONTAINS: {
         if (!strum_check_stream(assertion, result)) {
-          return 0;
+          return false;
         }
 
         break;
@@ -2346,7 +2347,7 @@ static uint8_t strum_validate_assertions(const TspecCommand *cmd, StrumExecResul
       case TSPEC_ASSERT_FILE_CONTAINS:
       case TSPEC_ASSERT_FILE_MISSING:  {
         if (!strum_check_file(assertion, base_dir)) {
-          return 0;
+          return false;
         }
 
         break;
@@ -2356,7 +2357,7 @@ static uint8_t strum_validate_assertions(const TspecCommand *cmd, StrumExecResul
     }
   }
 
-  return 1;
+  return true;
 }
 
 static StrumReport *strum_active_report = NULL;
@@ -2372,7 +2373,7 @@ static size_t strum_log_writer(void *user_data, const Logcie_Log *log, const cha
 
     if (len > room) {
       len                = room;
-      report->overflowed = 1;
+      report->overflowed = true;
     }
 
     memcpy(report->data + report->size, bytes, len);
@@ -2398,7 +2399,7 @@ static void strum_report_begin(StrumReport *report) {
   assert(report);
 
   report->size       = 0;
-  report->overflowed = 0;
+  report->overflowed = false;
   report->data[0]    = '\0';
 
   strum_active_report = report;
@@ -2424,7 +2425,7 @@ static void strum_report_flush(StrumReport *report) {
   report->data[0] = '\0';
 }
 
-static uint8_t strum_resolve_base_dir(const char *spec_path, char *out, size_t out_cap) {
+static bool strum_resolve_base_dir(const char *spec_path, char *out, size_t out_cap) {
   LOGCIE_TRACE("strum_resolve_base_dir(\"%s\", %p, %zu)", spec_path, (void *)out, out_cap);
 
   assert(spec_path);
@@ -2433,38 +2434,38 @@ static uint8_t strum_resolve_base_dir(const char *spec_path, char *out, size_t o
   char dir[STRUM_MAX_PATH];
 
   if (!strum_dir_of(spec_path, dir, sizeof(dir))) {
-    return 0;
+    return false;
   }
 
   if (!strum_full_path(dir, out, out_cap)) {
     LOGCIE_ERROR("Could not resolve directory '%s': %s", dir, strerror(errno));
-    return 0;
+    return false;
   }
   LOGCIE_DEBUG("Base directory for '%s' is '%s'", spec_path, out);
-  return 1;
+  return true;
 }
 
-static uint8_t strum_prepare_side_effects(StrumRunner *runner) {
+static bool strum_prepare_side_effects(StrumRunner *runner) {
   LOGCIE_TRACE("strum_prepare_side_effects(%p)", (void *)runner);
 
   assert(runner);
 
   if (!strum_join_path(runner->base_dir, STRUM_SIDE_EFFECTS_DIRNAME, runner->side_effects_dir, sizeof(runner->side_effects_dir))) {
-    return 0;
+    return false;
   }
 
   strum_rm_rf(runner->side_effects_dir);
 
   if (strum_make_dir(runner->side_effects_dir) != 0) {
     LOGCIE_ERROR("Could not create '%s': %s", runner->side_effects_dir, strerror(errno));
-    return 0;
+    return false;
   }
 
   LOGCIE_DEBUG("Prepared '%s'", runner->side_effects_dir);
-  return 1;
+  return true;
 }
 
-static uint8_t strum_finish_command(StrumRunner *runner) {
+static bool strum_finish_command(StrumRunner *runner) {
   LOGCIE_TRACE("strum_finish_command(%p)", (void *)runner);
 
   assert(runner);
@@ -2472,12 +2473,12 @@ static uint8_t strum_finish_command(StrumRunner *runner) {
   runner->fail_line = runner->cmd.line;
 
   if (!strum_execute_command(&runner->cmd, runner->base_dir, &runner->result)) {
-    return 0;
+    return false;
   }
 
   if (runner->result.start_failure.stage != STRUM_CHILD_OK) {
     strum_log_unshown_streams(&runner->result);
-    return 0;
+    return false;
   }
 
   if (runner->result.timed_out) {
@@ -2485,29 +2486,29 @@ static uint8_t strum_finish_command(StrumRunner *runner) {
     LOGCIE_ERROR("Command '%s' exceeded its %dms timeout", runner->cmd.name, runner->cmd.timeout_ms);
     STRUM_NOTE("raise :int timeout_ms if the command is simply slow. Commands get /dev/null on stdin, so waiting for input is not the cause.");
     strum_log_unshown_streams(&runner->result);
-    return 0;
+    return false;
   }
 
   if (strum_validate_assertions(&runner->cmd, &runner->result, runner->base_dir, &runner->fail_line)) {
-    return 1;
+    return true;
   }
 
   strum_log_unshown_streams(&runner->result);
-  return 0;
+  return false;
 }
 
-static uint8_t strum_flush_command(StrumRunner *runner) {
+static bool strum_flush_command(StrumRunner *runner) {
   LOGCIE_TRACE("strum_flush_command(%p)", (void *)runner);
 
   assert(runner);
 
   if (!runner->have_cmd) {
-    return 1;
+    return true;
   }
 
   if (runner->cmd.executable.size == 0) {
     LOGCIE_ERROR("%s:%u: Command '%s' has no executable", runner->reader.path, runner->reader.line_number, runner->cmd.name);
-    return 0;
+    return false;
   }
 
   const char *skipped = strum_dry_run                         ? " (not run)"
@@ -2523,16 +2524,16 @@ static uint8_t strum_flush_command(StrumRunner *runner) {
     strum_totals.commands_run++;
 
     if (!strum_finish_command(runner)) {
-      runner->test_failed = 1;
+      runner->test_failed = true;
       strum_copy_name(runner->fail_cmd, sizeof(runner->fail_cmd), runner->cmd.name);
     }
   }
 
-  runner->have_cmd = 0;
-  runner->cmd_off  = 0;
+  runner->have_cmd = false;
+  runner->cmd_off  = false;
   memset(&runner->cmd, 0, sizeof(runner->cmd));
 
-  return 1;
+  return true;
 }
 
 static void strum_conclude_test(StrumRunner *runner) {
@@ -2572,10 +2573,10 @@ static void strum_conclude_test(StrumRunner *runner) {
     strum_report_flush(&runner->report);
   }
 
-  runner->have_test = 0;
+  runner->have_test = false;
 }
 
-static uint8_t strum_start_version(StrumRunner *runner, const char *declared) {
+static bool strum_start_version(StrumRunner *runner, const char *declared) {
   LOGCIE_TRACE("strum_start_version(%p, \"%s\")", (void *)runner, declared ? declared : "(null)");
 
   assert(runner);
@@ -2586,12 +2587,12 @@ static uint8_t strum_start_version(StrumRunner *runner, const char *declared) {
   if (declared) {
     if (!tspec_parse_int_field(declared, &version) || version < 1) {
       LOGCIE_ERROR("%s:%u: Invalid version '%s'", reader->path, reader->line_number, declared);
-      return 0;
+      return false;
     }
 
     if (version > STRUM_TSPEC_VERSION_MAX && strum_tspec_version == 0) {
       LOGCIE_ERROR("%s:%u: This file needs .tspec version %d, strum %s reads versions 1 to %d", reader->path, reader->line_number, version, STRUM_VERSION, STRUM_TSPEC_VERSION_MAX);
-      return 0;
+      return false;
     }
 
     if (strum_pedantic && strum_tspec_version > (uint32_t)version) {
@@ -2605,10 +2606,10 @@ static uint8_t strum_start_version(StrumRunner *runner, const char *declared) {
 
   runner->version = strum_tspec_version ? strum_tspec_version : (uint32_t)version;
   LOGCIE_DEBUG("'%s' is read as .tspec version %u", reader->path, runner->version);
-  return 1;
+  return true;
 }
 
-static uint8_t strum_name_is(const char *s, size_t len, const char *name) {
+static bool strum_name_is(const char *s, size_t len, const char *name) {
   return strlen(name) == len && memcmp(s, name, len) == 0;
 }
 
@@ -2637,7 +2638,7 @@ static void strum_check_platform_name(const TspecReader *reader, const char *nam
   STRUM_WARN_ABOUT_FILE("%s:%u: Unknown platform '%.*s'", reader->path, reader->line_number, (int)len, name);
 }
 
-static uint8_t strum_parse_only_or_skip(const TspecReader *reader, const TspecDirectiveDef *def, const char *rest, uint8_t *runs) {
+static bool strum_parse_only_or_skip(const TspecReader *reader, const TspecDirectiveDef *def, const char *rest, bool *runs) {
   LOGCIE_TRACE("strum_parse_only_or_skip(%p, \"%s\", \"%s\", %p)", (void *)reader, def->tag, rest, (void *)runs);
 
   assert(reader);
@@ -2646,12 +2647,12 @@ static uint8_t strum_parse_only_or_skip(const TspecReader *reader, const TspecDi
   assert(runs);
 
   if (def->id == TSPEC_DIR_SKIP && strcmp(rest, "always") == 0) {
-    *runs = 0;
-    return 1;
+    *runs = false;
+    return true;
   }
 
-  uint8_t named = 0;
-  size_t  count = 0;
+  bool   named = false;
+  size_t count = 0;
 
   while (*rest != '\0') {
     if (*rest == ' ') {
@@ -2663,7 +2664,7 @@ static uint8_t strum_parse_only_or_skip(const TspecReader *reader, const TspecDi
 
     if (strum_name_is(rest, len, "always")) {
       LOGCIE_ERROR("%s:%u: 'always' goes alone after ':skip'", reader->path, reader->line_number);
-      return 0;
+      return false;
     }
 
     strum_check_platform_name(reader, rest, len);
@@ -2674,16 +2675,16 @@ static uint8_t strum_parse_only_or_skip(const TspecReader *reader, const TspecDi
 
   if (count == 0) {
     LOGCIE_ERROR("%s:%u: ':%s' needs a platform", reader->path, reader->line_number, def->tag);
-    return 0;
+    return false;
   }
 
   *runs = def->id == TSPEC_DIR_ONLY ? named : !named;
-  return 1;
+  return true;
 }
 
 // NOTE: of a field used once, the most specific value wins. `rank` is 3 for this platform, 2 for
 // its family, 1 without "@", 0 for another platform, whose value is still parsed for mistakes.
-static uint8_t strum_add_field(StrumRunner *runner, const TspecDirectiveDef *def, const char *rest, uint8_t rank) {
+static bool strum_add_field(StrumRunner *runner, const TspecDirectiveDef *def, const char *rest, uint8_t rank) {
   LOGCIE_TRACE("strum_add_field(%p, \"%s\", \"%s\", %u)", (void *)runner, def->tag, rest, rank);
 
   assert(runner);
@@ -2741,7 +2742,7 @@ static uint8_t strum_add_field(StrumRunner *runner, const TspecDirectiveDef *def
   size_t count = cmd->assertion_count;
 
   if (!tspec_parse_command_field(&runner->reader, cmd, def, rest)) {
-    return 0;
+    return false;
   }
 
   if (held) {
@@ -2750,10 +2751,10 @@ static uint8_t strum_add_field(StrumRunner *runner, const TspecDirectiveDef *def
     cmd->assertions[count].rank = rank;
   }
 
-  return 1;
+  return true;
 }
 
-static uint8_t strum_run_stream(StrumRunner *runner) {
+static bool strum_run_stream(StrumRunner *runner) {
   LOGCIE_TRACE("strum_run_stream(%p)", (void *)runner);
 
   assert(runner);
@@ -2776,12 +2777,12 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
     if (!def) {
       LOGCIE_ERROR("%s:%u: Unknown directive '%s'", runner->reader.path, runner->reader.line_number, line);
       strum_hint_unknown_directive(line);
-      return 0;
+      return false;
     }
 
     if (runner->version == 0) {
       if (!strum_start_version(runner, def->id == TSPEC_DIR_VERSION ? rest : NULL)) {
-        return 0;
+        return false;
       }
 
       if (def->id == TSPEC_DIR_VERSION) {
@@ -2791,7 +2792,7 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
 
     if (def->since > runner->version) {
       LOGCIE_ERROR("%s:%u: ':%s' needs ':version %u' as the first line of the file", runner->reader.path, runner->reader.line_number, def->tag, def->since);
-      return 0;
+      return false;
     }
 
     uint8_t rank = 1;
@@ -2799,7 +2800,7 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
     if (at_len > 0) {
       if (runner->version < 2) {
         LOGCIE_ERROR("%s:%u: '@' needs ':version 2' as the first line of the file", runner->reader.path, runner->reader.line_number);
-        return 0;
+        return false;
       }
 
       static_assert(TspecDirectiveId_Count == 23, "a new directive needs a case here");
@@ -2810,7 +2811,7 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
         case TSPEC_DIR_ONLY:
         case TSPEC_DIR_SKIP:    {
           LOGCIE_ERROR("%s:%u: ':%s' cannot be for one platform", runner->reader.path, runner->reader.line_number, def->tag);
-          return 0;
+          return false;
         }
 
         default: break;
@@ -2829,20 +2830,20 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
     switch (def->id) {
       case TSPEC_DIR_VERSION: {
         LOGCIE_ERROR("%s:%u: ':version' has to be the first line of the file", runner->reader.path, runner->reader.line_number);
-        return 0;
+        return false;
       }
 
       case TSPEC_DIR_TEST: {
         if (!strum_flush_command(runner)) {
-          return 0;
+          return false;
         }
 
         strum_conclude_test(runner);
 
-        runner->test_failed = 0;
-        runner->test_off    = 0;
+        runner->test_failed = false;
+        runner->test_off    = false;
         runner->cmd_index   = 0;
-        runner->have_test   = 1;
+        runner->have_test   = true;
         runner->test_count++;
 
         strum_copy_name(runner->test_name, sizeof(runner->test_name), rest);
@@ -2856,19 +2857,19 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
       case TSPEC_DIR_SKIP: {
         if (!runner->have_test) {
           LOGCIE_ERROR("%s:%u: ':%s' outside of a test", runner->reader.path, runner->reader.line_number, def->tag);
-          return 0;
+          return false;
         }
 
-        uint8_t runs = 1;
+        bool runs = true;
 
         if (!strum_parse_only_or_skip(&runner->reader, def, rest, &runs)) {
-          return 0;
+          return false;
         }
 
         if (!runs && runner->have_cmd) {
-          runner->cmd_off = 1;
+          runner->cmd_off = true;
         } else if (!runs) {
-          runner->test_off = 1;
+          runner->test_off = true;
         }
 
         break;
@@ -2877,15 +2878,15 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
       case TSPEC_DIR_COMMAND: {
         if (!runner->have_test) {
           LOGCIE_ERROR("%s:%u: Command outside of a test", runner->reader.path, runner->reader.line_number);
-          return 0;
+          return false;
         }
 
         if (!strum_flush_command(runner)) {
-          return 0;
+          return false;
         }
 
         runner->cmd_index++;
-        runner->have_cmd = 1;
+        runner->have_cmd = true;
 
         strum_copy_name(runner->cmd.name, sizeof(runner->cmd.name), rest);
         runner->cmd.line = runner->reader.line_number;
@@ -2895,11 +2896,11 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
       default: {
         if (!runner->have_cmd) {
           LOGCIE_ERROR("%s:%u: Directive outside of a command", runner->reader.path, runner->reader.line_number);
-          return 0;
+          return false;
         }
 
         if (!strum_add_field(runner, def, rest, rank)) {
-          return 0;
+          return false;
         }
 
         break;
@@ -2908,11 +2909,11 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
   }
 
   if (runner->reader.failed) {
-    return 0;
+    return false;
   }
 
   if (!strum_flush_command(runner)) {
-    return 0;
+    return false;
   }
 
   strum_conclude_test(runner);
@@ -2921,10 +2922,10 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
     LOGCIE_WARN("'%s' declares no tests", runner->reader.path);
   }
 
-  return 1;
+  return true;
 }
 
-static uint8_t strum_run_file(const char *path, StrumRunner *runner) {
+static bool strum_run_file(const char *path, StrumRunner *runner) {
   LOGCIE_TRACE("strum_run_file(\"%s\", %p)", path, (void *)runner);
 
   assert(path);
@@ -2933,18 +2934,18 @@ static uint8_t strum_run_file(const char *path, StrumRunner *runner) {
   memset(runner, 0, sizeof(*runner));
 
   if (!strum_resolve_base_dir(path, runner->base_dir, sizeof(runner->base_dir))) {
-    return 0;
+    return false;
   }
 
   if (!strum_dry_run && !strum_prepare_side_effects(runner)) {
-    return 0;
+    return false;
   }
 
   if (!tspec_reader_open(&runner->reader, path)) {
-    return 0;
+    return false;
   }
 
-  uint8_t ok = strum_run_stream(runner);
+  bool ok = strum_run_stream(runner);
 
   // NOTE: a format error inside a test leaves its detail held.
   if (strum_active_report) {
@@ -2963,23 +2964,23 @@ static int32_t strum_path_cmp(const void *a, const void *b) {
   return strcmp((const char *)a, (const char *)b);
 }
 
-static uint8_t strum_list_push(StrumFileList *list, const char *path) {
+static bool strum_list_push(StrumFileList *list, const char *path) {
   assert(list);
   assert(path);
 
   if (list->count >= STRUM_MAX_SPEC_FILES) {
     LOGCIE_ERROR("Too many .tspec files (max %d), skipping '%s'", STRUM_MAX_SPEC_FILES, path);
-    return 0;
+    return false;
   }
 
   if (strlen(path) >= STRUM_MAX_PATH) {
     LOGCIE_ERROR("Path too long, skipping: '%s'", path);
-    return 0;
+    return false;
   }
 
   strcpy(list->paths[list->count], path);
   list->count++;
-  return 1;
+  return true;
 }
 
 static void strum_discover(const char *dir, StrumFileList *list, size_t depth) {
@@ -3014,7 +3015,7 @@ static void strum_discover(const char *dir, StrumFileList *list, size_t depth) {
       continue;
     }
 
-    StrumPathKind kind = strum_path_kind(child, 1);
+    StrumPathKind kind = strum_path_kind(child, true);
 
     if (kind == STRUM_PATH_NONE) {
       LOGCIE_WARN("Could not stat '%s': %s", child, strerror(errno));
@@ -3038,22 +3039,22 @@ static void strum_discover(const char *dir, StrumFileList *list, size_t depth) {
   strum_dir_close(&d);
 }
 
-static uint8_t strum_collect_target(const char *target, StrumFileList *list, uint8_t required) {
-  LOGCIE_TRACE("strum_collect_target(\"%s\", %p, %u)", target, (void *)list, required);
+static bool strum_collect_target(const char *target, StrumFileList *list, bool required) {
+  LOGCIE_TRACE("strum_collect_target(\"%s\", %p, %d)", target, (void *)list, required);
 
   assert(target);
   assert(list);
 
-  StrumPathKind kind = strum_path_kind(target, 1);
+  StrumPathKind kind = strum_path_kind(target, true);
 
   if (kind == STRUM_PATH_NONE) {
     if (!required && errno == ENOENT) {
       LOGCIE_VERBOSE("No '%s' directory here, so there is nothing to run", target);
-      return 1;
+      return true;
     }
 
     LOGCIE_ERROR("Cannot read '%s': %s", target, strerror(errno));
-    return 0;
+    return false;
   }
 
   if (kind == STRUM_PATH_DIR) {
@@ -3065,16 +3066,16 @@ static uint8_t strum_collect_target(const char *target, StrumFileList *list, uin
       LOGCIE_WARN("No .tspec files found under '%s'", target);
     }
 
-    return 1;
+    return true;
   }
 
   return strum_list_push(list, target);
 }
 
-static uint8_t strum_check_unique_dirs(const StrumFileList *list) {
+static bool strum_check_unique_dirs(const StrumFileList *list) {
   assert(list);
 
-  uint8_t ok = 1;
+  bool ok = true;
 
   for (size_t i = 1; i < list->count; i++) {
     char prev_dir[STRUM_MAX_PATH];
@@ -3091,7 +3092,7 @@ static uint8_t strum_check_unique_dirs(const StrumFileList *list) {
     if (strcmp(prev_dir, curr_dir) == 0) {
       LOGCIE_ERROR("'%s' and '%s' are in the same directory", list->paths[i - 1], list->paths[i]);
       LOGCIE_ERROR("Each .tspec file needs its own directory: they would share (and wipe) one %s", STRUM_SIDE_EFFECTS_DIRNAME);
-      ok = 0;
+      ok = false;
     }
   }
 
@@ -3115,15 +3116,15 @@ static void strum_print_summary(void) {
   LOGCIE_INFO("commands: %zu executed, %zu skipped", t->commands_run, t->commands_skipped);
 }
 
-static uint8_t strum_color_from_name(const char *name) {
+static bool strum_color_from_name(const char *name) {
   assert(name);
 
   if (strcmp(name, "always") == 0) {
-    return 1;
+    return true;
   }
 
   if (strcmp(name, "never") == 0) {
-    return 0;
+    return false;
   }
 
   return strum_is_terminal(stdout);
@@ -3286,12 +3287,12 @@ static void strum_log_init(void) {
   logcie_add_sink(&strum_sink);
 }
 
-static uint8_t strum_read_options(OptlyCommand *cmd, int32_t argc, char **argv) {
+static bool strum_read_options(OptlyCommand *cmd, int32_t argc, char **argv) {
   OptlyErrors errs = optly_parse_args(argc, argv, cmd, STRUM_VERSION);
 
   if (optly_errors_count(&errs) > 0) {
     optly_usage(cmd);
-    return 0;
+    return false;
   }
 
   strum_min_level = strum_level_from_name(optly_flag_value_enum(cmd, "log-level"));
@@ -3305,9 +3306,9 @@ static uint8_t strum_read_options(OptlyCommand *cmd, int32_t argc, char **argv) 
   }
 
   strum_color    = strum_color_from_name(optly_flag_value_enum(cmd, "color"));
-  strum_noescape = optly_flag_value_bool(cmd, "noescape") ? 1 : 0;
-  strum_pedantic = optly_flag_value_bool(cmd, "pedantic") ? 1 : 0;
-  strum_dry_run  = optly_flag_value_bool(cmd, "dry-run") ? 1 : 0;
+  strum_noescape = optly_flag_value_bool(cmd, "noescape");
+  strum_pedantic = optly_flag_value_bool(cmd, "pedantic");
+  strum_dry_run  = optly_flag_value_bool(cmd, "dry-run");
 
   const char *platform = optly_flag_value_string(cmd, "platform");
 
@@ -3322,7 +3323,7 @@ static uint8_t strum_read_options(OptlyCommand *cmd, int32_t argc, char **argv) 
 
     if (!found) {
       LOGCIE_ERROR("Unknown platform '%s': it is one of " STRUM_PLATFORM_NAMES, platform);
-      return 0;
+      return false;
     }
 
     strum_platform = *found;
@@ -3335,24 +3336,24 @@ static uint8_t strum_read_options(OptlyCommand *cmd, int32_t argc, char **argv) 
 
     if (!tspec_parse_int_field(tspec_version, &version) || version < 1 || version > STRUM_TSPEC_VERSION_MAX) {
       LOGCIE_ERROR("--tspec-version must be 1 to %d, not '%s'", STRUM_TSPEC_VERSION_MAX, tspec_version);
-      return 0;
+      return false;
     }
 
     strum_tspec_version = (uint32_t)version;
   }
 
-  return 1;
+  return true;
 }
 
-static uint8_t strum_find_files(const OptlyPositional *targets, StrumFileList *files) {
+static bool strum_find_files(const OptlyPositional *targets, StrumFileList *files) {
   if (!targets || targets->count == 0) {
-    if (!strum_collect_target(STRUM_DEFAULT_TARGET, files, 0)) {
-      return 0;
+    if (!strum_collect_target(STRUM_DEFAULT_TARGET, files, false)) {
+      return false;
     }
   } else {
     for (size_t i = 0; i < targets->count; i++) {
-      if (!strum_collect_target(targets->values[i], files, 1)) {
-        return 0;
+      if (!strum_collect_target(targets->values[i], files, true)) {
+        return false;
       }
     }
   }
