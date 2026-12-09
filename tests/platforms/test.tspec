@@ -18,3 +18,73 @@ starting on windows (dos)
 :int return 3
 :blob stdout_contains 23
 Unknown platform 'beos'
+:test only_and_skip_on_linux
+:command run
+:blob executable 15
+../../out/strum
+:blob args 44
+--platform linux fixtures/only_skip.tspec.in
+:int return 0
+:blob stdout_contains 48
+tests:    6 total, 5 passed, 0 failed, 1 skipped
+:blob stdout_contains 31
+commands: 5 executed, 2 skipped
+:blob stdout_contains 42
+fixtures/only_skip.tspec.in:27 skip_always
+:test only_and_skip_on_windows
+:command run
+:blob executable 15
+../../out/strum
+:blob args 46
+--platform windows fixtures/only_skip.tspec.in
+:int return 1
+:blob stdout_contains 48
+tests:    6 total, 0 passed, 1 failed, 5 skipped
+:blob stdout_contains 54
+fixtures/only_skip.tspec.in:38 only_one_command::first
+:test an_unknown_platform_is_a_warning
+:command run
+:blob executable 15
+../../out/strum
+:blob args 50
+-q --platform linux fixtures/unknown_name.tspec.in
+:int return 0
+:blob stdout 73
+[STRUM] WARN:  fixtures/unknown_name.tspec.in:4: Unknown platform 'linx'
+
+:test skip_always_stands_alone
+:command run
+:blob executable 15
+../../out/strum
+:blob args 38
+fixtures/skip_always_and_more.tspec.in
+:int return 2
+:blob stdout_contains 75
+fixtures/skip_always_and_more.tspec.in:4: 'always' goes alone after ':skip'
+:test only_always_is_refused
+:command run
+:blob executable 15
+../../out/strum
+:blob args 29
+fixtures/only_always.tspec.in
+:int return 2
+:blob stdout_contains 66
+fixtures/only_always.tspec.in:4: 'always' goes alone after ':skip'
+:test only_outside_a_test_is_refused
+:command run
+:blob executable 15
+../../out/strum
+:blob args 35
+fixtures/only_outside_test.tspec.in
+:int return 2
+:blob stdout_contains 64
+fixtures/only_outside_test.tspec.in:3: ':only' outside of a test
+:test only_needs_version_2
+:command run
+:blob executable 15
+../../out/strum
+:blob args 31
+fixtures/only_needs_v2.tspec.in
+:int return 2
+:blob stdout_contains 91
+fixtures/only_needs_v2.tspec.in:2: ':only' needs ':version 2' as the first line of the file

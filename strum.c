@@ -356,6 +356,8 @@ typedef enum TspecDirectiveId {
   TSPEC_DIR_FILE_CONTAINS,
   TSPEC_DIR_FILE_MISSING,
   TSPEC_DIR_VERSION,
+  TSPEC_DIR_ONLY,
+  TSPEC_DIR_SKIP,
   TspecDirectiveId_Count,
 } TspecDirectiveId;
 
@@ -394,6 +396,7 @@ typedef struct StrumOutcome {
   size_t tests_run;
   size_t tests_passed;
   size_t tests_failed;
+  size_t tests_skipped;
   size_t commands_run;
   size_t commands_skipped;
 } StrumOutcome;
@@ -428,6 +431,10 @@ typedef struct StrumRunner {
   uint8_t have_test;
   uint8_t have_cmd;
   uint8_t test_failed;
+
+  // NOTE: spec 12.2, the test or the command is not run on this platform.
+  uint8_t test_off;
+  uint8_t cmd_off;
 
   StrumReport report;
 
@@ -465,9 +472,11 @@ static const TspecDirectiveDef tspec_directives[] = {
   {"file_missing", TSPEC_DIR_FILE_MISSING, 1, 0},
   {"file", TSPEC_DIR_FILE, 1, 0},
   {"version", TSPEC_DIR_VERSION, 1, 0},
+  {"only", TSPEC_DIR_ONLY, 2, 0},
+  {"skip", TSPEC_DIR_SKIP, 2, 0},
 };
 
-STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 15);
+STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 17);
 // NOTE: the :text forms share the id of their :blob form, and :file_blob is
 // :file_contains under its version 2 name, as is :file_text, with text.
 _Static_assert(
@@ -1295,7 +1304,7 @@ static uint8_t tspec_parse_file_assertion(TspecReader *reader, TspecCommand *cmd
 static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd, const TspecDirectiveDef *def, const char *rest) {
   LOGCIE_TRACE("tspec_parse_command_field(%p, %p, \"%s\", \"%s\")", (void *)reader, (void *)cmd, def->tag, rest);
 
-  STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 15);
+  STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 17);
 
   assert(reader);
   assert(cmd);
@@ -1360,6 +1369,8 @@ static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd,
     case TSPEC_DIR_TEST:
     case TSPEC_DIR_COMMAND:
     case TSPEC_DIR_VERSION:
+    case TSPEC_DIR_ONLY:
+    case TSPEC_DIR_SKIP:
     case TspecDirectiveId_Count:
       break;
   }
@@ -2897,6 +2908,16 @@ static size_t strum_log_writer(void *user_data, const Logcie_Log *log, const cha
   return fwrite(bytes, 1, len, (FILE *)user_data);
 }
 
+// NOTE: a warning about the file rather than detail of the test it is in, so it
+// is shown even when that test passes or is not run.
+#define STRUM_WARN_ABOUT_FILE(...)              \
+  do {                                          \
+    StrumReport *held_  = strum_active_report;  \
+    strum_active_report = NULL;                 \
+    LOGCIE_WARN(__VA_ARGS__);                   \
+    strum_active_report = held_;                \
+  } while (0)
+
 static void strum_report_begin(StrumReport *report) {
   assert(report);
 
@@ -3019,6 +3040,9 @@ static uint8_t strum_flush_command(StrumRunner *runner) {
   if (strum_dry_run) {
     LOGCIE_INFO("[%zu] command: %s (not run)", runner->cmd_index, runner->cmd.name);
     runner->outcome.commands_skipped++;
+  } else if (runner->test_off || runner->cmd_off) {
+    LOGCIE_INFO("[%zu] command: %s (skipped by :only or :skip)", runner->cmd_index, runner->cmd.name);
+    runner->outcome.commands_skipped++;
   } else if (runner->test_failed) {
     // NOTE: section 7 -- once a command fails, the rest of its test is skipped.
     LOGCIE_INFO("[%zu] command: %s (skipped)", runner->cmd_index, runner->cmd.name);
@@ -3034,6 +3058,7 @@ static uint8_t strum_flush_command(StrumRunner *runner) {
   }
 
   runner->have_cmd = 0;
+  runner->cmd_off  = 0;
   memset(&runner->cmd, 0, sizeof(runner->cmd));
 
   return 1;
@@ -3063,6 +3088,13 @@ static void strum_conclude_test(StrumRunner *runner) {
 
   if (strum_dry_run) {
     LOGCIE_INFO("%-*s  not run", (int32_t)STRUM_NAME_COLUMN, label);
+
+    if (strum_min_level <= LOGCIE_LEVEL_VERBOSE) {
+      strum_report_flush(&runner->report);
+    }
+  } else if (runner->test_off) {
+    runner->outcome.tests_skipped++;
+    LOGCIE_INFO("%-*s  skip", (int32_t)STRUM_NAME_COLUMN, label);
 
     if (strum_min_level <= LOGCIE_LEVEL_VERBOSE) {
       strum_report_flush(&runner->report);
@@ -3119,10 +3151,77 @@ static uint8_t strum_start_version(StrumRunner *runner, const char *declared) {
   return 1;
 }
 
+static uint8_t strum_name_is(const char *s, size_t len, const char *name) {
+  return strlen(name) == len && memcmp(s, name, len) == 0;
+}
+
+// NOTE: spec 12.1. Whether a name is the platform strum runs as or its family.
+static uint8_t strum_platform_matches(const char *name, size_t len) {
+  return strum_name_is(name, len, strum_platform.name) || strum_name_is(name, len, strum_platform.family);
+}
+
+static void strum_check_platform_name(const TspecReader *reader, const char *name, size_t len) {
+  assert(reader);
+  assert(name);
+
+  for (size_t i = 0; i < sizeof(strum_platforms) / sizeof(strum_platforms[0]); i++) {
+    if (strum_name_is(name, len, strum_platforms[i].name) || strum_name_is(name, len, strum_platforms[i].family)) {
+      return;
+    }
+  }
+
+  STRUM_WARN_ABOUT_FILE("%s:%u: Unknown platform '%.*s'", reader->path, reader->line_number, (int)len, name);
+}
+
+// NOTE: spec 12.2. `runs` is whether :only or :skip lets the test or command run here.
+static uint8_t strum_parse_only_or_skip(const TspecReader *reader, const TspecDirectiveDef *def, const char *rest, uint8_t *runs) {
+  LOGCIE_TRACE("strum_parse_only_or_skip(%p, \"%s\", \"%s\", %p)", (void *)reader, def->tag, rest, (void *)runs);
+
+  assert(reader);
+  assert(def);
+  assert(rest);
+  assert(runs);
+
+  if (def->id == TSPEC_DIR_SKIP && strcmp(rest, "always") == 0) {
+    *runs = 0;
+    return 1;
+  }
+
+  uint8_t named = 0;
+  size_t  count = 0;
+
+  while (*rest != '\0') {
+    if (*rest == ' ') {
+      rest++;
+      continue;
+    }
+
+    size_t len = strcspn(rest, " ");
+
+    if (strum_name_is(rest, len, "always")) {
+      LOGCIE_ERROR("%s:%u: 'always' goes alone after ':skip'", reader->path, reader->line_number);
+      return 0;
+    }
+
+    strum_check_platform_name(reader, rest, len);
+    named = strum_platform_matches(rest, len) || named;
+    rest += len;
+    count++;
+  }
+
+  if (count == 0) {
+    LOGCIE_ERROR("%s:%u: ':%s' needs a platform", reader->path, reader->line_number, def->tag);
+    return 0;
+  }
+
+  *runs = def->id == TSPEC_DIR_ONLY ? named : !named;
+  return 1;
+}
+
 static uint8_t strum_run_stream(StrumRunner *runner) {
   LOGCIE_TRACE("strum_run_stream(%p)", (void *)runner);
 
-  STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 15);
+  STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 17);
 
   assert(runner);
   assert(runner->reader.file);
@@ -3163,12 +3262,7 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
     }
 
     if (strum_pedantic && runner->version >= 2 && strcmp(def->tag, "file_contains") == 0) {
-      // NOTE: a warning about the file, not detail of the test it is in, so it
-      // is printed even when that test passes or is not run.
-      StrumReport *report = strum_active_report;
-      strum_active_report = NULL;
-      LOGCIE_WARN("%s:%u: ':file_contains' is ':file_blob' since version 2", runner->reader.path, runner->reader.line_number);
-      strum_active_report = report;
+      STRUM_WARN_ABOUT_FILE("%s:%u: ':file_contains' is ':file_blob' since version 2", runner->reader.path, runner->reader.line_number);
     }
 
     switch (def->id) {
@@ -3185,6 +3279,7 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
         strum_conclude_test(runner);
 
         runner->test_failed = 0;
+        runner->test_off    = 0;
         runner->cmd_index   = 0;
         runner->have_test   = 1;
         runner->test_index++;
@@ -3193,6 +3288,30 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
         runner->test_line = runner->reader.line_number;
 
         strum_report_begin(&runner->report);
+        break;
+      }
+
+      case TSPEC_DIR_ONLY:
+      case TSPEC_DIR_SKIP: {
+        if (!runner->have_test) {
+          LOGCIE_ERROR("%s:%u: ':%s' outside of a test", runner->reader.path, runner->reader.line_number, def->tag);
+          return 0;
+        }
+
+        uint8_t runs = 1;
+
+        if (!strum_parse_only_or_skip(&runner->reader, def, rest, &runs)) {
+          return 0;
+        }
+
+        // NOTE: before the first :command it is about the test, after it
+        // about the command it is in.
+        if (!runs && runner->have_cmd) {
+          runner->cmd_off = 1;
+        } else if (!runs) {
+          runner->test_off = 1;
+        }
+
         break;
       }
 
@@ -3444,6 +3563,7 @@ static void strum_outcome_merge(StrumOutcome *dst, const StrumOutcome *src) {
 
   dst->tests_run += src->tests_run;
   dst->tests_passed += src->tests_passed;
+  dst->tests_skipped += src->tests_skipped;
   dst->tests_failed += src->tests_failed;
   dst->commands_run += src->commands_run;
   dst->commands_skipped += src->commands_skipped;
@@ -3462,7 +3582,7 @@ static void strum_print_summary(const StrumSuite *suite) {
     return;
   }
 
-  LOGCIE_INFO("tests:    %zu total, %zu passed, %zu failed", suite->totals.tests_run, suite->totals.tests_passed, suite->totals.tests_failed);
+  LOGCIE_INFO("tests:    %zu total, %zu passed, %zu failed, %zu skipped", suite->totals.tests_run, suite->totals.tests_passed, suite->totals.tests_failed, suite->totals.tests_skipped);
   LOGCIE_INFO("commands: %zu executed, %zu skipped", suite->totals.commands_run, suite->totals.commands_skipped);
 }
 

@@ -1,0 +1,8 @@
+:version 2
+
+:test t
+:skip always linux
+:command c
+:blob executable 4
+true
+:int return 0

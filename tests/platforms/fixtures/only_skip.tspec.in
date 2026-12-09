@@ -1,0 +1,42 @@
+:version 2
+
+:test only_linux
+:only linux
+:command c
+:blob executable 4
+true
+:int return 0
+:test only_posix
+:only posix
+:command c
+:blob executable 4
+true
+:int return 0
+:test only_macos_or_linux
+:only macos linux
+:command c
+:blob executable 4
+true
+:int return 0
+:test skip_windows
+:skip windows
+:command c
+:blob executable 4
+true
+:int return 0
+:test skip_always
+:skip always
+:command c
+:blob executable 5
+false
+:int return 0
+:test only_one_command
+:command first
+:blob executable 5
+false
+:only windows
+:int return 0
+:command second
+:blob executable 4
+true
+:int return 0

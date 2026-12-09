@@ -140,6 +140,15 @@ hello
 
 ```
 
+`:only` and `:skip` limit a test, or a command, to some platforms: `linux`,
+`macos`, `freebsd`, `netbsd`, `openbsd`, `windows`, or the families `posix`
+and `dos`. `:skip always` turns it off. What is not run is reported as `skip`:
+
+```
+:test killed_by_a_signal
+:only posix
+```
+
 ### Conventions
 
 - One `.tspec` file per directory. Two would fight over the same

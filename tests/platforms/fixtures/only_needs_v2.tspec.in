@@ -1,0 +1,6 @@
+:test t
+:only linux
+:command c
+:blob executable 4
+true
+:int return 0
