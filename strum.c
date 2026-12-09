@@ -1636,36 +1636,57 @@ static int32_t strum_errno_from_win32(DWORD error) {
 }
 
 // NOTE: execvp after chdir resolves a name with a slash against the test
-// directory and searches PATH otherwise. CreateProcess would resolve that
-// name against strum's own directory, so it is resolved here; a name without
-// a slash is left to CreateProcess, which also tries ".exe". Returns 0 for
-// "let CreateProcess search".
+// directory and searches PATH otherwise, and so does this. CreateProcess must
+// not search itself: it looks in System32 before PATH, so "bash" would be
+// WSL's launcher instead of the bash on PATH. ".exe" is tried when the name as
+// written does not exist (spec 9.1.1). Returns 0 when nothing was found.
 static uint8_t strum_resolve_executable(const char *name, const char *base_dir, char *out, size_t out_cap) {
   assert(name);
   assert(base_dir);
   assert(out);
 
-  if (!strpbrk(name, "/\\")) {
-    return 0;
-  }
+  if (strpbrk(name, "/\\")) {
+    uint8_t absolute = name[0] == '/' || name[0] == '\\' || (name[0] != '\0' && name[1] == ':');
 
-  uint8_t absolute = name[0] == '/' || name[0] == '\\' || (name[0] != '\0' && name[1] == ':');
-
-  if (absolute) {
-    snprintf(out, out_cap, "%s", name);
-  } else if (!strum_join_path(base_dir, name, out, out_cap)) {
-    return 0;
-  }
-
-  if (strum_path_kind(out, 1) == STRUM_PATH_NONE && strlen(out) + 4 < out_cap) {
-    strcat(out, ".exe");
-
-    if (strum_path_kind(out, 1) == STRUM_PATH_NONE) {
-      out[strlen(out) - 4] = '\0';
+    if (absolute) {
+      snprintf(out, out_cap, "%s", name);
+    } else if (!strum_join_path(base_dir, name, out, out_cap)) {
+      return 0;
     }
+
+    if (strum_path_kind(out, 1) == STRUM_PATH_NONE && strlen(out) + 4 < out_cap) {
+      strcat(out, ".exe");
+
+      if (strum_path_kind(out, 1) == STRUM_PATH_NONE) {
+        out[strlen(out) - 4] = '\0';
+      }
+    }
+
+    return 1;
   }
 
-  return 1;
+  const char *path = getenv("PATH");
+
+  while (path && *path) {
+    size_t len = strcspn(path, ";");
+
+    if (len > 0) {
+      char        dir[PATH_MAX];
+      const char *suffixes[] = {"", ".exe"};
+
+      snprintf(dir, sizeof(dir), "%.*s", (int)len, path);
+
+      for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+        if (snprintf(out, out_cap, "%s\\%s%s", dir, name, suffixes[i]) < (int)out_cap && strum_path_kind(out, 1) == STRUM_PATH_FILE) {
+          return 1;
+        }
+      }
+    }
+
+    path += len + (path[len] == ';');
+  }
+
+  return 0;
 }
 
 // NOTE: reads only what is already waiting, so it never blocks. Returns
@@ -1779,12 +1800,14 @@ static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_d
 
   LOGCIE_DEBUG("Command line: '%s'", command_line);
 
-  char    application[PATH_MAX];
-  uint8_t has_application = strum_resolve_executable(argv[0], base_dir, application, sizeof(application));
+  char application[PATH_MAX];
 
-  if (has_application) {
-    LOGCIE_DEBUG("Executable: '%s'", application);
+  if (!strum_resolve_executable(argv[0], base_dir, application, sizeof(application))) {
+    strum_report_start_failure(cmd, base_dir, result, STRUM_CHILD_EXEC, ERROR_FILE_NOT_FOUND);
+    return 1;
   }
+
+  LOGCIE_DEBUG("Executable: '%s'", application);
 
   StrumWinProcess     p       = {0};
   SECURITY_ATTRIBUTES inherit = {sizeof(inherit), NULL, TRUE};
@@ -1841,7 +1864,7 @@ static uint8_t strum_execute_command(const TspecCommand *cmd, const char *base_d
 
   // NOTE: suspended until it is in the job, so it cannot start anything that
   // escapes it. The working directory is passed in, never set on strum itself.
-  if (!CreateProcessA(has_application ? application : NULL, command_line, NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, base_dir, &startup, &info)) {
+  if (!CreateProcessA(application, command_line, NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, base_dir, &startup, &info)) {
     DWORD error = GetLastError();
     strum_report_start_failure(cmd, base_dir, result, error == ERROR_DIRECTORY ? STRUM_CHILD_CHDIR : STRUM_CHILD_EXEC, error);
     strum_win_process_close(&p);
