@@ -31,6 +31,8 @@
 
 // NOTE: MinGW's default printf is msvcrt's, which does not know %zu.
 #define __USE_MINGW_ANSI_STDIO 1
+// NOTE: MSVC calls strerror, fopen and friends unsafe and wants its _s versions.
+#define _CRT_SECURE_NO_WARNINGS
 
 #include <assert.h>
 #include <errno.h>
