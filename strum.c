@@ -2369,7 +2369,13 @@ static void strum_hint_blob_mismatch(const uint8_t *expected, size_t expected_si
 
 static void strum_hint_return_code(int32_t actual) {
   if (actual < 0) {
+#ifdef _WIN32
+    // NOTE: Windows has no signals. A crash ends the process with an NTSTATUS
+    // code, which is negative as a signed int: 0xC0000005 is an access violation.
+    STRUM_NOTE("a negative code is a Windows status code, here 0x%08lX, which usually means the process crashed.", (unsigned long)(uint32_t)actual);
+#else
     STRUM_NOTE("a negative code means the process was killed by signal %d.", -actual);
+#endif
   }
 }
 
