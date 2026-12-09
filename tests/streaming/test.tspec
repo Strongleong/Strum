@@ -17,8 +17,8 @@ MARKER_HERE
 :command late
 :blob executable 3
 seq
-:blob args 9
-1 2000000
+:blob args 17
+-f %.0f 1 2000000
 :blob stdout_contains 8
 1999999
 
