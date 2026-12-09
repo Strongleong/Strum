@@ -2,6 +2,8 @@
 
 ## Upcoming
 
+## v1.3.0
+
 ### Added
 
 - Windows support, with MinGW and MSVC builds. Commands run through
