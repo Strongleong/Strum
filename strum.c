@@ -3129,6 +3129,15 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
       return 0;
     }
 
+    if (strum_pedantic && runner->version >= 2 && strcmp(def->tag, "file_contains") == 0) {
+      // NOTE: a warning about the file, not detail of the test it is in, so it
+      // is printed even when that test passes or is not run.
+      StrumReport *report = strum_active_report;
+      strum_active_report = NULL;
+      LOGCIE_WARN("%s:%u: ':file_contains' is ':file_blob' since version 2", runner->reader.path, runner->reader.line_number);
+      strum_active_report = report;
+    }
+
     switch (def->id) {
       case TSPEC_DIR_VERSION: {
         LOGCIE_ERROR("%s:%u: ':version' has to be the first line of the file", runner->reader.path, runner->reader.line_number);

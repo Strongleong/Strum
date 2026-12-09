@@ -53,7 +53,7 @@ strum --tspec-version 2 --pedantic --dry-run tests
 | `-n`, `--noescape`  | Do not escpae blob content                                    |
 | `--gitignore`       | Generate .gitignore entry for .side_effects folder                 |
 | `-r`, `--dry-run`   | parse and check every file, run nothing                       |
-| `--pedantic`        | warn about what still works but is outdated: a missing `:version` line |
+| `--pedantic`        | warn about what still works but is outdated: a missing `:version` line, `:file_contains` in a version 2 file |
 | `--tspec-version`   | read every file as this `.tspec` version, whatever it declares |
 | `-V`, `--version`   | print the version                                             |
 | `-h`, `--help`      | print usage                                                   |

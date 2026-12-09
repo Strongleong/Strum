@@ -90,6 +90,37 @@ fixtures/v3.tspec.in:2 t
 :int return 0
 :blob stdout_contains 69
 fixtures/v1.tspec.in:1: Declares version 1; change it to ':version 2'
+:test pedantic_warns_about_file_contains_in_version_2
+:command run
+:blob executable 15
+../../out/strum
+:blob args 51
+--pedantic -q -r fixtures/file_contains_v2.tspec.in
+:int return 0
+:blob stdout 102
+[STRUM] WARN:  fixtures/file_contains_v2.tspec.in:7: ':file_contains' is ':file_blob' since version 2
+
+:test pedantic_is_quiet_about_file_contains_in_version_1
+:command run
+:blob executable 15
+../../out/strum
+:blob args 51
+--pedantic -q -r fixtures/file_contains_v1.tspec.in
+:int return 0
+:blob stdout 100
+[STRUM] WARN:  fixtures/file_contains_v1.tspec.in:1: No ':version' line, so it is read as version 1
+
+:test pedantic_with_tspec_version_warns_about_file_contains
+:command run
+:blob executable 15
+../../out/strum
+:blob args 69
+--pedantic -q -r --tspec-version 2 fixtures/file_contains_v1.tspec.in
+:int return 0
+:blob stdout 210
+[STRUM] WARN:  fixtures/file_contains_v1.tspec.in:1: No ':version' line; add ':version 2' as the first line
+[STRUM] WARN:  fixtures/file_contains_v1.tspec.in:5: ':file_contains' is ':file_blob' since version 2
+
 :test dry_run_still_reports_format_errors
 :command run
 :blob executable 15

@@ -1,0 +1,8 @@
+:version 2
+
+:test t
+:command c
+:blob executable 4
+true
+:file_contains 3 out 1
+a

@@ -8,7 +8,8 @@
   `:version` line is version 1, a version strum does not know is an error.
 - `--tspec-version N` reads every file as version N, whatever it declares.
 - `--pedantic` warns about a file with no `:version` line, or, with
-  `--tspec-version`, one that declares an older version.
+  `--tspec-version`, one that declares an older version, and about
+  `:file_contains` in a version 2 file.
 - `-r`, `--dry-run` reads and checks every file, but runs no command and
   creates no `.side_effects`.
 - `:text` for `stdout`, `stderr`, `stdout_contains` and `stderr_contains`
