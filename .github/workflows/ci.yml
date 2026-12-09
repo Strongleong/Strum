@@ -50,9 +50,7 @@ jobs:
           ./build.exe -c gcc -x g++
           ./out/strum.exe -V
 
-      # TODO: drop continue-on-error once the suite passes on Windows
       - name: Test
-        continue-on-error: true
         run: ./build.exe test -t ./out/strum.exe
 
   windows-msvc:
@@ -74,8 +72,6 @@ jobs:
           build.exe -c cl -x cl || exit /b 1
           out\strum.exe -V
 
-      # TODO: drop continue-on-error once the suite passes on Windows
       - name: Test
-        continue-on-error: true
         shell: bash
         run: ./build.exe test -t ./out/strum.exe

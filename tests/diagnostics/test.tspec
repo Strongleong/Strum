@@ -1,3 +1,5 @@
+:version 2
+
 :test a_forgotten_trailing_newline_is_explained
 :command run
 :blob executable 15
@@ -57,6 +59,7 @@ could not execute: No such file or directory
 :blob stdout_contains 17
 looked up on PATH
 :test a_command_killed_by_a_signal_says_which
+:only posix
 :command run
 :blob executable 15
 ../../out/strum
