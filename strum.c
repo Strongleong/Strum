@@ -116,11 +116,7 @@
 #define STRUM_SIDE_EFFECTS_DIRNAME ".side_effects"
 #define STRUM_DEFAULT_TARGET       "tests"
 
-// NOTE: put this in every switch or table that must cover an enum. Adding an
-// enum value bumps its _Count, which breaks the assert at every site that has
-// to be updated, instead of leaving them to be found by hand.
-#define STRUM_ASSERT_ALL_CASES(count, expected) \
-  _Static_assert((count) == (expected), #count " changed: every case here needs updating, then bump the expected count")
+#define STRUM_ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
 
 // NOTE: a diagnostic that explains a failure has to appear whenever that
 // failure does, so these log at WARN and survive -q. WARN is the wrong word to
@@ -483,13 +479,9 @@ static const TspecDirectiveDef tspec_directives[] = {
   {"skip", TSPEC_DIR_SKIP, 2, 0},
 };
 
-STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 17);
 // NOTE: the :text forms share the id of their :blob form, and :file_blob is
 // :file_contains under its version 2 name, as is :file_text, with text.
-_Static_assert(
-  sizeof(tspec_directives) / sizeof(tspec_directives[0]) == TspecDirectiveId_Count + 6,
-  "tspec_directives is missing a row for a directive"
-);
+static_assert(STRUM_ARRAY_LEN(tspec_directives) == TspecDirectiveId_Count + 6, "tspec_directives is missing a row for a directive");
 
 // ============================================================================
 // Common helpers
@@ -1228,8 +1220,6 @@ static uint8_t tspec_check_text(const TspecReader *reader, uint32_t line, const 
 static uint8_t tspec_parse_blob_assertion(TspecReader *reader, TspecCommand *cmd, const char *rest, TspecAssertionType type, uint8_t text) {
   LOGCIE_TRACE("tspec_parse_blob_assertion(%p, %p, \"%s\", %d, %u)", (void *)reader, (void *)cmd, rest, type, text);
 
-  STRUM_ASSERT_ALL_CASES(TspecAssertionType_Count, 8);
-
   assert(reader);
   assert(cmd);
   assert(rest);
@@ -1259,8 +1249,6 @@ static uint8_t tspec_parse_blob_assertion(TspecReader *reader, TspecCommand *cmd
 
 static uint8_t tspec_parse_file_assertion(TspecReader *reader, TspecCommand *cmd, const TspecDirectiveDef *def, const char *rest, TspecAssertionType type) {
   LOGCIE_TRACE("tspec_parse_file_assertion(%p, %p, \"%s\", \"%s\", %d)", (void *)reader, (void *)cmd, def->tag, rest, type);
-
-  STRUM_ASSERT_ALL_CASES(TspecAssertionType_Count, 8);
 
   assert(reader);
   assert(cmd);
@@ -1322,13 +1310,12 @@ static uint8_t tspec_parse_file_assertion(TspecReader *reader, TspecCommand *cmd
 static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd, const TspecDirectiveDef *def, const char *rest) {
   LOGCIE_TRACE("tspec_parse_command_field(%p, %p, \"%s\", \"%s\")", (void *)reader, (void *)cmd, def->tag, rest);
 
-  STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 17);
-
   assert(reader);
   assert(cmd);
   assert(def);
   assert(rest);
 
+  static_assert(TspecDirectiveId_Count == 17, "a new directive needs a case here");
   switch (def->id) {
     case TSPEC_DIR_EXECUTABLE: {
       if (cmd->executable.size > 0) {
@@ -2662,14 +2649,13 @@ static size_t strum_text_from_bytes(uint8_t *data, size_t size) {
 }
 
 static uint8_t strum_check_stream(const TspecAssertion *assertion, TspecExecResult *result) {
-  STRUM_ASSERT_ALL_CASES(TspecAssertionType_Count, 8);
-
   assert(assertion);
   assert(result);
 
   const TspecBlob *expected = &assertion->value.as_blob;
   TspecStream     *stream;
 
+  static_assert(TspecAssertionType_Count == 8, "a new assertion type needs a case here");
   switch (assertion->type) {
     case TSPEC_ASSERT_STDOUT:
     case TSPEC_ASSERT_STDOUT_CONTAINS: stream = &result->out; break;
@@ -2729,8 +2715,6 @@ static uint8_t strum_check_stream(const TspecAssertion *assertion, TspecExecResu
 
 static uint8_t strum_check_file(const TspecAssertion *assertion, const char *base_dir) {
   LOGCIE_TRACE("strum_check_file(%p, \"%s\")", (void *)assertion, base_dir);
-
-  STRUM_ASSERT_ALL_CASES(TspecAssertionType_Count, 8);
 
   assert(assertion);
   assert(base_dir);
@@ -2836,8 +2820,6 @@ static void strum_log_unshown_streams(TspecExecResult *result) {
 static uint8_t strum_validate_assertions(const TspecCommand *cmd, TspecExecResult *result, const char *base_dir, uint32_t *fail_line) {
   LOGCIE_TRACE("strum_validate_assertions(%p, %p, \"%s\")", (void *)cmd, (void *)result, base_dir);
 
-  STRUM_ASSERT_ALL_CASES(TspecAssertionType_Count, 8);
-
   assert(cmd);
   assert(result);
   assert(base_dir);
@@ -2847,6 +2829,7 @@ static uint8_t strum_validate_assertions(const TspecCommand *cmd, TspecExecResul
     const TspecAssertion *assertion = &cmd->assertions[i];
     *fail_line                      = assertion->line;
 
+    static_assert(TspecAssertionType_Count == 8, "a new assertion type needs a case here");
     switch (assertion->type) {
       case TSPEC_ASSERT_RETURN: {
         if (result->return_code != assertion->value.as_int) {
@@ -3263,6 +3246,7 @@ static uint8_t strum_add_field(StrumRunner *runner, const TspecDirectiveDef *def
   uint8_t           *held = NULL;
   TspecAssertionType type = TspecAssertionType_Count;
 
+  static_assert(TspecDirectiveId_Count == 17, "a new directive needs a case here");
   switch (def->id) {
     case TSPEC_DIR_EXECUTABLE: held = &cmd->executable_rank; break;
     case TSPEC_DIR_ARGS:       held = &cmd->args_rank; break;
@@ -3289,6 +3273,7 @@ static uint8_t strum_add_field(StrumRunner *runner, const TspecDirectiveDef *def
   }
 
   if (rank > best && held) {
+    static_assert(TspecDirectiveId_Count == 17, "a new directive needs a case here");
     switch (def->id) {
       case TSPEC_DIR_EXECUTABLE: cmd->executable.size = 0; break;
       case TSPEC_DIR_ARGS:       cmd->args.size = 0; break;
@@ -3319,8 +3304,6 @@ static uint8_t strum_add_field(StrumRunner *runner, const TspecDirectiveDef *def
 
 static uint8_t strum_run_stream(StrumRunner *runner) {
   LOGCIE_TRACE("strum_run_stream(%p)", (void *)runner);
-
-  STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 17);
 
   assert(runner);
   assert(runner->reader.file);
@@ -3370,6 +3353,7 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
         return 0;
       }
 
+      static_assert(TspecDirectiveId_Count == 17, "a new directive needs a case here");
       switch (def->id) {
         case TSPEC_DIR_TEST:
         case TSPEC_DIR_COMMAND:
@@ -3398,6 +3382,7 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
       STRUM_WARN_ABOUT_FILE("%s:%u: ':file_contains' is ':file_blob' since version 2", runner->reader.path, runner->reader.line_number);
     }
 
+    static_assert(TspecDirectiveId_Count == 17, "a new directive needs a case here");
     switch (def->id) {
       case TSPEC_DIR_VERSION: {
         LOGCIE_ERROR("%s:%u: ':version' has to be the first line of the file", runner->reader.path, runner->reader.line_number);
@@ -3767,9 +3752,8 @@ static const char *strum_level_colors[] = {
   LOGCIE_COLOR_BRIGHT_RED,
 };
 
-STRUM_ASSERT_ALL_CASES(Count_LOGCIE_LEVEL, 7);
-_Static_assert(sizeof(strum_level_labels) / sizeof(strum_level_labels[0]) == Count_LOGCIE_LEVEL, "strum_level_labels is missing a level");
-_Static_assert(sizeof(strum_level_colors) / sizeof(strum_level_colors[0]) == Count_LOGCIE_LEVEL, "strum_level_colors is missing a level");
+static_assert(STRUM_ARRAY_LEN(strum_level_labels) == Count_LOGCIE_LEVEL, "strum_level_labels is missing a level");
+static_assert(STRUM_ARRAY_LEN(strum_level_colors) == Count_LOGCIE_LEVEL, "strum_level_colors is missing a level");
 
 // NOTE: a label that names a real level borrows that level's colour, so an
 // "INFO:" detail line reads as info even though it was logged at WARN to get
@@ -3879,7 +3863,7 @@ static Logcie_Sink strum_sink = {
 };
 
 static Logcie_LogLevel strum_level_from_name(const char *name) {
-  STRUM_ASSERT_ALL_CASES(Count_LOGCIE_LEVEL, 7);
+  static_assert(Count_LOGCIE_LEVEL == 7, "a new log level needs a case here");
 
   assert(name);
 
