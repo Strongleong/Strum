@@ -428,6 +428,7 @@ static const TspecDirectiveDef tspec_directives[] = {
   {"text stderr_contains", TSPEC_DIR_STDERR_CONTAINS, 2, 1},
   {"file_contains", TSPEC_DIR_FILE_CONTAINS, 1, 0},
   {"file_blob", TSPEC_DIR_FILE_CONTAINS, 2, 0},
+  {"file_text", TSPEC_DIR_FILE_CONTAINS, 2, 1},
   {"file_missing", TSPEC_DIR_FILE_MISSING, 1, 0},
   {"file", TSPEC_DIR_FILE, 1, 0},
   {"version", TSPEC_DIR_VERSION, 1, 0},
@@ -435,9 +436,9 @@ static const TspecDirectiveDef tspec_directives[] = {
 
 STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 15);
 // NOTE: the :text forms share the id of their :blob form, and :file_blob is
-// :file_contains under its version 2 name.
+// :file_contains under its version 2 name, as is :file_text, with text.
 _Static_assert(
-  sizeof(tspec_directives) / sizeof(tspec_directives[0]) == TspecDirectiveId_Count + 5,
+  sizeof(tspec_directives) / sizeof(tspec_directives[0]) == TspecDirectiveId_Count + 6,
   "tspec_directives is missing a row for a directive"
 );
 
@@ -1244,6 +1245,13 @@ static uint8_t tspec_parse_file_assertion(TspecReader *reader, TspecCommand *cmd
 
   if (!tspec_reader_read_payload(reader, content_size, file->content.data, sizeof(file->content.data), &file->content.size)) {
     LOGCIE_ERROR("%s:%u: Failed reading %s content", reader->path, reader->line_number, def->tag);
+    cmd->assertion_count--;
+    return 0;
+  }
+
+  assertion->text = def->text;
+
+  if (assertion->text && !tspec_check_text(reader, assertion->line, &file->content)) {
     cmd->assertion_count--;
     return 0;
   }
@@ -2511,7 +2519,7 @@ static void strum_hint_blob_mismatch(const uint8_t *expected, size_t expected_si
   }
 
   if (!text && memchr(actual, '\r', actual_size) != NULL && memchr(expected, '\r', expected_size) == NULL) {
-    STRUM_NOTE("the output contains carriage returns, so the command is probably emitting CRLF line endings. :text counts \"\\r\\n\" as \"\\n\".");
+    STRUM_NOTE("the output contains carriage returns, so the command is probably emitting CRLF line endings. :text and :file_text count \"\\r\\n\" as \"\\n\".");
   }
 }
 
@@ -2704,7 +2712,11 @@ static uint8_t strum_check_file(const TspecAssertion *assertion, const char *bas
     return 0;
   }
 
-  if (size != file->content.size) {
+  // NOTE: text can hold a "\r" before every "\n" it has, so up to twice as many
+  // bytes may still compare equal.
+  uint64_t most = assertion->text ? 2 * (uint64_t)file->content.size : file->content.size;
+
+  if (size > most || (!assertion->text && size != file->content.size)) {
     LOGCIE_ERROR("Size mismatch for '%s': expected %zu bytes, got %llu", file->path, file->content.size, (unsigned long long)size);
 
     if (size == file->content.size + 1) {
@@ -2721,15 +2733,19 @@ static uint8_t strum_check_file(const TspecAssertion *assertion, const char *bas
     return 0;
   }
 
-  uint8_t actual[TSPEC_MAX_BLOB_SIZE];
-  size_t  got = fread(actual, 1, file->content.size, f);
+  uint8_t actual[2 * TSPEC_MAX_BLOB_SIZE];
+  size_t  got = fread(actual, 1, (size_t)size, f);
   fclose(f);
+
+  if (assertion->text) {
+    got = strum_text_from_bytes(actual, got);
+  }
 
   if (!strum_bytes_equal(actual, got, file->content.data, file->content.size)) {
     LOGCIE_ERROR("Content mismatch for '%s'", file->path);
     strum_log_bytes("expected", file->content.data, file->content.size, file->content.size);
     strum_log_bytes("actual  ", actual, got, got);
-    strum_hint_blob_mismatch(file->content.data, file->content.size, actual, got, 1, 0);
+    strum_hint_blob_mismatch(file->content.data, file->content.size, actual, got, 1, assertion->text);
     return 0;
   }
 

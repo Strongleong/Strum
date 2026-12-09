@@ -28,6 +28,62 @@ fixtures/blob_no_size.tspec.in
 :int return 2
 :blob stdout_contains 72
 fixtures/blob_no_size.tspec.in:10: file_blob is missing its content size
+:test file_text_counts_crlf_as_lf
+:command crlf
+:blob executable 4
+bash
+:blob args 48
+-c "printf 'one\r\ntwo\r\n' > .side_effects/out"
+:int return 0
+:file_text 17 .side_effects/out 8
+one
+two
+
+:command lf
+:blob executable 4
+bash
+:blob args 44
+-c "printf 'one\ntwo\n' > .side_effects/out"
+:int return 0
+:file_text 17 .side_effects/out 8
+one
+two
+
+:test file_text_counts_only_crlf_as_lf
+:command run
+:blob executable 15
+../../out/strum
+:blob args 30
+fixtures/text_differs.tspec.in
+:int return 1
+:blob stdout_contains 62
+Size mismatch for '.side_effects/out': expected 1 bytes, got 3
+:blob stdout_contains 37
+tests:    3 total, 0 passed, 3 failed
+:test cr_or_nul_in_file_text_is_refused
+:command write
+:blob executable 4
+bash
+:blob args 176
+-c "printf ':version 2\n\n:test t\n:command run\n:blob executable 4\ntrue\n:file_text 17 .side_effects/out 3\na\rb\n:file_missing 7 nothing\n' > .side_effects/cr_in_text.tspec"
+:int return 0
+:command run
+:blob executable 15
+../../out/strum
+:blob args 30
+.side_effects/cr_in_text.tspec
+:int return 2
+:blob stdout_contains 82
+.side_effects/cr_in_text.tspec:7: Text cannot hold a carriage return or a NUL byte
+:test file_text_needs_version_2
+:command run
+:blob executable 15
+../../out/strum
+:blob args 31
+fixtures/text_needs_v2.tspec.in
+:int return 2
+:blob stdout_contains 96
+fixtures/text_needs_v2.tspec.in:8: ':file_text' needs ':version 2' as the first line of the file
 :test file_blob_needs_version_2
 :command run
 :blob executable 15

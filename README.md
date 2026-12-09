@@ -130,7 +130,8 @@ the payload. Getting this wrong is the most common mistake; strum tells you
 the number to use.
 
 In a version 2 file, `:text` is written like `:blob` but counts `\r\n` in the
-output as `\n`, for output whose line endings depend on the platform:
+output as `\n`, for output whose line endings depend on the platform.
+`:file_text` does the same for a file, next to `:file_blob`:
 
 ```
 :text stdout 6

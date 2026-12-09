@@ -15,6 +15,8 @@
   (version 2): written like `:blob`, but `\r\n` in the output counts as `\n`.
 - `:file_blob` (version 2), the new name of `:file_contains`, which still
   works.
+- `:file_text` (version 2): `:file_blob` with `\r\n` in the file counted as
+  `\n`.
 
 ### Changed
 

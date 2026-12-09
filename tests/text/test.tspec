@@ -57,8 +57,8 @@ fixtures/no_match.tspec.in
 :int return 1
 :blob stdout_contains 37
 tests:    3 total, 0 passed, 3 failed
-:blob stdout_contains 28
-:text counts "\r\n" as "\n".
+:blob stdout_contains 42
+:text and :file_text count "\r\n" as "\n".
 :test cr_or_nul_in_text_is_refused
 :command write
 :blob executable 4
