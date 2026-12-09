@@ -18,6 +18,8 @@
   works.
 - `:file_text` (version 2): `:file_blob` with `\r\n` in the file counted as
   `\n`.
+- `--platform NAME` runs as if on another platform, for example to check with
+  `--dry-run` what runs on Windows. `-v` shows the platform.
 
 ### Changed
 

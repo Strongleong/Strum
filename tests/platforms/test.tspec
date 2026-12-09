@@ -1,0 +1,20 @@
+:version 2
+
+:test platform_sets_the_platform_strum_runs_as
+:command run
+:blob executable 15
+../../out/strum
+:blob args 47
+-v --platform windows fixtures/passing.tspec.in
+:int return 0
+:blob stdout_contains 25
+starting on windows (dos)
+:test platform_must_be_one_strum_knows
+:command run
+:blob executable 15
+../../out/strum
+:blob args 41
+--platform beos fixtures/passing.tspec.in
+:int return 3
+:blob stdout_contains 23
+Unknown platform 'beos'

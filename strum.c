@@ -162,6 +162,39 @@ static uint8_t strum_pedantic = 0;
 // NOTE: --dry-run: parse and check every file, run nothing, change nothing.
 static uint8_t strum_dry_run = 0;
 
+// NOTE: spec 12.1.
+typedef struct StrumPlatform {
+  const char *name;
+  const char *family;
+} StrumPlatform;
+
+static const StrumPlatform strum_platforms[] = {
+  {"linux", "posix"},
+  {"macos", "posix"},
+  {"freebsd", "posix"},
+  {"netbsd", "posix"},
+  {"openbsd", "posix"},
+  {"windows", "dos"},
+};
+
+// NOTE: where strum was built for, unless --platform says otherwise. A system
+// the spec does not name is still posix, as that is what strum runs on there.
+#if defined(_WIN32)
+static StrumPlatform strum_platform = {"windows", "dos"};
+#elif defined(__APPLE__)
+static StrumPlatform strum_platform = {"macos", "posix"};
+#elif defined(__linux__)
+static StrumPlatform strum_platform = {"linux", "posix"};
+#elif defined(__FreeBSD__)
+static StrumPlatform strum_platform = {"freebsd", "posix"};
+#elif defined(__NetBSD__)
+static StrumPlatform strum_platform = {"netbsd", "posix"};
+#elif defined(__OpenBSD__)
+static StrumPlatform strum_platform = {"openbsd", "posix"};
+#else
+static StrumPlatform strum_platform = {"unknown", "posix"};
+#endif
+
 // ============================================================================
 // Types
 // ============================================================================
@@ -3641,6 +3674,7 @@ int32_t main(int32_t argc, char **argv) {
     optly_flag_bool("noescape", 'n', "Do not escape blob content", .value.as_bool = false),
     optly_flag_bool("gitignore", 0, "Generate .gitignore entry for .side_effects folder", .value.as_bool = false),
     optly_flag_bool("dry-run", 'r', "Parse and check every file, but run nothing", .value.as_bool = false),
+    optly_flag_string("platform", 0, "Run as if on this platform: linux, macos, freebsd, netbsd, openbsd or windows", .value.as_string = NULL),
     optly_flag_bool("pedantic", 0, "Warn about what still works but is outdated", .value.as_bool = false),
     optly_flag_string("tspec-version", 0, "Read every file as this .tspec version (1 or 2), whatever it declares", .value.as_string = NULL),
     OPTLY_NULL_FLAG,
@@ -3689,6 +3723,25 @@ int32_t main(int32_t argc, char **argv) {
   strum_pedantic = optly_flag_value_bool(&cmd, "pedantic") ? 1 : 0;
   strum_dry_run  = optly_flag_value_bool(&cmd, "dry-run") ? 1 : 0;
 
+  const char *platform = optly_flag_value_string(&cmd, "platform");
+
+  if (platform) {
+    const StrumPlatform *found = NULL;
+
+    for (size_t i = 0; i < sizeof(strum_platforms) / sizeof(strum_platforms[0]); i++) {
+      if (strcmp(strum_platforms[i].name, platform) == 0) {
+        found = &strum_platforms[i];
+      }
+    }
+
+    if (!found) {
+      LOGCIE_ERROR("Unknown platform '%s': it is one of linux, macos, freebsd, netbsd, openbsd and windows", platform);
+      return STRUM_EXIT_USAGE;
+    }
+
+    strum_platform = *found;
+  }
+
   const char *tspec_version = optly_flag_value_string(&cmd, "tspec-version");
 
   if (tspec_version) {
@@ -3708,7 +3761,7 @@ int32_t main(int32_t argc, char **argv) {
     return 0;
   }
 
-  LOGCIE_VERBOSE("strum %s starting", STRUM_VERSION);
+  LOGCIE_VERBOSE("strum %s starting on %s (%s)", STRUM_VERSION, strum_platform.name, strum_platform.family);
 
   StrumFileList    list    = {0};
   OptlyPositional *targets = optly_get_positional(&cmd, "target");
