@@ -75,7 +75,7 @@ that could not be started and why.
 
 ## Writing tests
 
-The format is specified in [`spec/tspec_specification.txt`](spec/tspec_specification.txt).
+The format is specified in [`spec/tspec_specification_v1.txt`](spec/tspec_specification_v1.txt).
 The short version:
 
 ```
