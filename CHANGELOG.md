@@ -25,6 +25,8 @@
 
 ## v1.2.0
 
+- No changelog was kept before this file existed.
+
 ## v1.0.0
 
 - First release: runs and evaluates `.tspec` files.
