@@ -427,15 +427,17 @@ static const TspecDirectiveDef tspec_directives[] = {
   {"text stdout_contains", TSPEC_DIR_STDOUT_CONTAINS, 2, 1},
   {"text stderr_contains", TSPEC_DIR_STDERR_CONTAINS, 2, 1},
   {"file_contains", TSPEC_DIR_FILE_CONTAINS, 1, 0},
+  {"file_blob", TSPEC_DIR_FILE_CONTAINS, 2, 0},
   {"file_missing", TSPEC_DIR_FILE_MISSING, 1, 0},
   {"file", TSPEC_DIR_FILE, 1, 0},
   {"version", TSPEC_DIR_VERSION, 1, 0},
 };
 
 STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 15);
-// NOTE: the :text forms share the id of their :blob form.
+// NOTE: the :text forms share the id of their :blob form, and :file_blob is
+// :file_contains under its version 2 name.
 _Static_assert(
-  sizeof(tspec_directives) / sizeof(tspec_directives[0]) == TspecDirectiveId_Count + 4,
+  sizeof(tspec_directives) / sizeof(tspec_directives[0]) == TspecDirectiveId_Count + 5,
   "tspec_directives is missing a row for a directive"
 );
 
@@ -1194,13 +1196,14 @@ static uint8_t tspec_parse_blob_assertion(TspecReader *reader, TspecCommand *cmd
   return 1;
 }
 
-static uint8_t tspec_parse_file_assertion(TspecReader *reader, TspecCommand *cmd, const char *rest, TspecAssertionType type) {
-  LOGCIE_TRACE("tspec_parse_file_assertion(%p, %p, \"%s\", %d)", (void *)reader, (void *)cmd, rest, type);
+static uint8_t tspec_parse_file_assertion(TspecReader *reader, TspecCommand *cmd, const TspecDirectiveDef *def, const char *rest, TspecAssertionType type) {
+  LOGCIE_TRACE("tspec_parse_file_assertion(%p, %p, \"%s\", \"%s\", %d)", (void *)reader, (void *)cmd, def->tag, rest, type);
 
   STRUM_ASSERT_ALL_CASES(TspecAssertionType_Count, 8);
 
   assert(reader);
   assert(cmd);
+  assert(def);
   assert(rest);
   assert(type == TSPEC_ASSERT_FILE || type == TSPEC_ASSERT_FILE_CONTAINS || type == TSPEC_ASSERT_FILE_MISSING);
 
@@ -1225,7 +1228,7 @@ static uint8_t tspec_parse_file_assertion(TspecReader *reader, TspecCommand *cmd
   }
 
   if (*rest != ' ') {
-    LOGCIE_ERROR("%s:%u: file_contains is missing its content size", reader->path, reader->line_number);
+    LOGCIE_ERROR("%s:%u: %s is missing its content size", reader->path, reader->line_number, def->tag);
     cmd->assertion_count--;
     return 0;
   }
@@ -1234,13 +1237,13 @@ static uint8_t tspec_parse_file_assertion(TspecReader *reader, TspecCommand *cmd
   size_t content_size = 0;
 
   if (!tspec_parse_size_field(rest, &content_size)) {
-    LOGCIE_ERROR("%s:%u: Invalid content size '%s' for file_contains", reader->path, reader->line_number, rest);
+    LOGCIE_ERROR("%s:%u: Invalid content size '%s' for %s", reader->path, reader->line_number, rest, def->tag);
     cmd->assertion_count--;
     return 0;
   }
 
   if (!tspec_reader_read_payload(reader, content_size, file->content.data, sizeof(file->content.data), &file->content.size)) {
-    LOGCIE_ERROR("%s:%u: Failed reading file_contains content", reader->path, reader->line_number);
+    LOGCIE_ERROR("%s:%u: Failed reading %s content", reader->path, reader->line_number, def->tag);
     cmd->assertion_count--;
     return 0;
   }
@@ -1309,9 +1312,9 @@ static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd,
     case TSPEC_DIR_STDOUT_CONTAINS: return tspec_parse_blob_assertion(reader, cmd, rest, TSPEC_ASSERT_STDOUT_CONTAINS, def->text);
     case TSPEC_DIR_STDERR_CONTAINS: return tspec_parse_blob_assertion(reader, cmd, rest, TSPEC_ASSERT_STDERR_CONTAINS, def->text);
 
-    case TSPEC_DIR_FILE:            return tspec_parse_file_assertion(reader, cmd, rest, TSPEC_ASSERT_FILE);
-    case TSPEC_DIR_FILE_CONTAINS:   return tspec_parse_file_assertion(reader, cmd, rest, TSPEC_ASSERT_FILE_CONTAINS);
-    case TSPEC_DIR_FILE_MISSING:    return tspec_parse_file_assertion(reader, cmd, rest, TSPEC_ASSERT_FILE_MISSING);
+    case TSPEC_DIR_FILE:            return tspec_parse_file_assertion(reader, cmd, def, rest, TSPEC_ASSERT_FILE);
+    case TSPEC_DIR_FILE_CONTAINS:   return tspec_parse_file_assertion(reader, cmd, def, rest, TSPEC_ASSERT_FILE_CONTAINS);
+    case TSPEC_DIR_FILE_MISSING:    return tspec_parse_file_assertion(reader, cmd, def, rest, TSPEC_ASSERT_FILE_MISSING);
 
     case TSPEC_DIR_TEST:
     case TSPEC_DIR_COMMAND:

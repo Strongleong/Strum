@@ -13,6 +13,8 @@
   creates no `.side_effects`.
 - `:text` for `stdout`, `stderr`, `stdout_contains` and `stderr_contains`
   (version 2): written like `:blob`, but `\r\n` in the output counts as `\n`.
+- `:file_blob` (version 2), the new name of `:file_contains`, which still
+  works.
 
 ### Changed
 

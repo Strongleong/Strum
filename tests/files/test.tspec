@@ -1,0 +1,40 @@
+:version 2
+
+:test file_blob_matches_bytes
+:command write
+:blob executable 4
+bash
+:blob args 38
+-c "printf 'a\nb' > .side_effects/out"
+:int return 0
+:file_blob 17 .side_effects/out 3
+a
+b
+:test file_blob_sees_the_cr
+:command run
+:blob executable 15
+../../out/strum
+:blob args 30
+fixtures/blob_differs.tspec.in
+:int return 1
+:blob stdout_contains 62
+Size mismatch for '.side_effects/out': expected 2 bytes, got 3
+:test file_blob_names_itself_in_errors
+:command run
+:blob executable 15
+../../out/strum
+:blob args 30
+fixtures/blob_no_size.tspec.in
+:int return 2
+:blob stdout_contains 72
+fixtures/blob_no_size.tspec.in:10: file_blob is missing its content size
+:test file_blob_needs_version_2
+:command run
+:blob executable 15
+../../out/strum
+:blob args 31
+fixtures/blob_needs_v2.tspec.in
+:int return 2
+:blob stdout_contains 96
+fixtures/blob_needs_v2.tspec.in:8: ':file_blob' needs ':version 2' as the first line of the file
+:file_missing 7 nothing

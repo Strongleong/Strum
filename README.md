@@ -100,6 +100,8 @@ is version 1, specified in [`spec/tspec_specification_v1.txt`](spec/tspec_specif
 The short version:
 
 ```
+:version 2
+
 :test pedantic_enabled
 
 :command compile
@@ -116,7 +118,7 @@ main.c -o .side_effects/main -I../..
 :blob stdout_contains 7
 success
 
-:file_contains 21 .side_effects/out.log 6
+:file_blob 21 .side_effects/out.log 6
 hello
 ```
 
