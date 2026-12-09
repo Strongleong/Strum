@@ -1,11 +1,0 @@
-:version 2
-
-:test t
-:command run
-:blob executable 6
-printf
-:blob args 1
-a
-:text stdout 3
-ab
-:int return 0

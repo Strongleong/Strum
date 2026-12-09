@@ -1,9 +1,0 @@
-:version 2
-
-:test t
-:command run
-:blob executable 4
-true
-:file_text 17 .side_effects/out 3
-ab
-:file_missing 7 nothing
