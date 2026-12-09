@@ -1,5 +1,5 @@
 FallbackFlags:
-  - -std=c99
+  - -std=c11
   - -I.
 Format:
   Style: file

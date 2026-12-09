@@ -24,9 +24,6 @@ cc build.c -o build
 
 Run `./build help` for more info.
 
-`strum.c` uses C11's `_Static_assert`. The build compiles with `-std=c99`,
-where GCC and Clang accept it as an extension; MSVC gets `/std:c11`.
-
 ## Usage
 
 ```sh
