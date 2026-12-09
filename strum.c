@@ -149,6 +149,13 @@ static uint8_t strum_color = 0;
 // it will continue.
 static uint8_t strum_noescape = 0;
 
+// NOTE: the newest .tspec version strum reads. Spec 5.1.
+#define STRUM_TSPEC_VERSION_MAX 2
+
+// NOTE: --tspec-version: read every file as this version, whatever it declares.
+// 0 when not given.
+static uint32_t strum_tspec_version = 0;
+
 // ============================================================================
 // Types
 // ============================================================================
@@ -295,6 +302,7 @@ typedef enum TspecDirectiveId {
   TSPEC_DIR_FILE,
   TSPEC_DIR_FILE_CONTAINS,
   TSPEC_DIR_FILE_MISSING,
+  TSPEC_DIR_VERSION,
   TspecDirectiveId_Count,
 } TspecDirectiveId;
 
@@ -367,6 +375,10 @@ typedef struct StrumRunner {
 
   StrumReport report;
 
+  // NOTE: the .tspec version the file is read as, known from its first line.
+  uint32_t version;
+  uint8_t  seen_line;
+
   StrumOutcome outcome;
 } StrumRunner;
 
@@ -390,9 +402,10 @@ static const TspecDirectiveDef tspec_directives[] = {
   {"file_contains", TSPEC_DIR_FILE_CONTAINS},
   {"file_missing", TSPEC_DIR_FILE_MISSING},
   {"file", TSPEC_DIR_FILE},
+  {"version", TSPEC_DIR_VERSION},
 };
 
-STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 14);
+STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 15);
 _Static_assert(
   sizeof(tspec_directives) / sizeof(tspec_directives[0]) == TspecDirectiveId_Count,
   "tspec_directives is missing a row for a directive"
@@ -1190,7 +1203,7 @@ static uint8_t tspec_parse_file_assertion(TspecReader *reader, TspecCommand *cmd
 static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd, TspecDirectiveId id, const char *rest) {
   LOGCIE_TRACE("tspec_parse_command_field(%p, %p, %d, \"%s\")", (void *)reader, (void *)cmd, id, rest);
 
-  STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 14);
+  STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 15);
 
   assert(reader);
   assert(cmd);
@@ -1253,6 +1266,7 @@ static uint8_t tspec_parse_command_field(TspecReader *reader, TspecCommand *cmd,
 
     case TSPEC_DIR_TEST:
     case TSPEC_DIR_COMMAND:
+    case TSPEC_DIR_VERSION:
     case TspecDirectiveId_Count:
       break;
   }
@@ -2855,10 +2869,38 @@ static void strum_conclude_test(StrumRunner *runner) {
   runner->have_test = 0;
 }
 
+// NOTE: spec 5.1. Called with the first line that is not blank, so the version
+// is known before any line it could change the meaning of. `declared` is what
+// follows ":version", or NULL when the line is something else.
+static uint8_t strum_start_version(StrumRunner *runner, const char *declared) {
+  LOGCIE_TRACE("strum_start_version(%p, \"%s\")", (void *)runner, declared ? declared : "(null)");
+
+  assert(runner);
+
+  TspecReader *reader  = &runner->reader;
+  int32_t      version = 1;
+
+  if (declared) {
+    if (!tspec_parse_int_field(declared, &version) || version < 1) {
+      LOGCIE_ERROR("%s:%u: Invalid version '%s'", reader->path, reader->line_number, declared);
+      return 0;
+    }
+
+    if (version > STRUM_TSPEC_VERSION_MAX && strum_tspec_version == 0) {
+      LOGCIE_ERROR("%s:%u: This file needs .tspec version %d, strum %s reads versions 1 to %d", reader->path, reader->line_number, version, STRUM_VERSION, STRUM_TSPEC_VERSION_MAX);
+      return 0;
+    }
+  }
+
+  runner->version = strum_tspec_version ? strum_tspec_version : (uint32_t)version;
+  LOGCIE_DEBUG("'%s' is read as .tspec version %u", reader->path, runner->version);
+  return 1;
+}
+
 static uint8_t strum_run_stream(StrumRunner *runner) {
   LOGCIE_TRACE("strum_run_stream(%p)", (void *)runner);
 
-  STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 14);
+  STRUM_ASSERT_ALL_CASES(TspecDirectiveId_Count, 15);
 
   assert(runner);
   assert(runner->reader.file);
@@ -2881,7 +2923,24 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
       return 0;
     }
 
+    if (!runner->seen_line) {
+      runner->seen_line = 1;
+
+      if (!strum_start_version(runner, id == TSPEC_DIR_VERSION ? rest : NULL)) {
+        return 0;
+      }
+
+      if (id == TSPEC_DIR_VERSION) {
+        continue;
+      }
+    }
+
     switch (id) {
+      case TSPEC_DIR_VERSION: {
+        LOGCIE_ERROR("%s:%u: ':version' has to be the first line of the file", runner->reader.path, runner->reader.line_number);
+        return 0;
+      }
+
       case TSPEC_DIR_TEST: {
         if (!strum_flush_command(runner)) {
           return 0;
@@ -2965,6 +3024,8 @@ static uint8_t strum_run_file(const char *path, StrumRunner *runner) {
   if (!strum_resolve_base_dir(path, runner->base_dir, sizeof(runner->base_dir))) {
     return 0;
   }
+
+  runner->version = strum_tspec_version ? strum_tspec_version : 1;
 
   if (!strum_prepare_side_effects(runner)) {
     return 0;
@@ -3369,6 +3430,7 @@ int32_t main(int32_t argc, char **argv) {
     optly_flag_enum("color", 'c', "When to colour output", optly_enum_values("auto", "auto", "always", "never")),
     optly_flag_bool("noescape", 'n', "Do not escape blob content", .value.as_bool = false),
     optly_flag_bool("gitignore", 0, "Generate .gitignore entry for .side_effects folder", .value.as_bool = false),
+    optly_flag_string("tspec-version", 0, "Read every file as this .tspec version (1 or 2), whatever it declares", .value.as_string = NULL),
     OPTLY_NULL_FLAG,
   };
 
@@ -3412,6 +3474,20 @@ int32_t main(int32_t argc, char **argv) {
   }
 
   strum_color = strum_color_from_name(optly_flag_value_enum(&cmd, "color"));
+
+  const char *tspec_version = optly_flag_value_string(&cmd, "tspec-version");
+
+  if (tspec_version) {
+    int32_t     version = 0;
+    const char *end     = NULL;
+
+    if (!tspec_scan_int(tspec_version, &version, &end) || *end != '\0' || version < 1 || version > STRUM_TSPEC_VERSION_MAX) {
+      LOGCIE_ERROR("--tspec-version must be 1 to %d, not '%s'", STRUM_TSPEC_VERSION_MAX, tspec_version);
+      return STRUM_EXIT_USAGE;
+    }
+
+    strum_tspec_version = (uint32_t)version;
+  }
 
   if (optly_flag_value_bool(&cmd, "gitignore")) {
     printf("**/.side_effects/\n");

@@ -2,6 +2,12 @@
 
 ## Upcoming
 
+### Added
+
+- `.tspec` version 2 files: `:version 2` as the first line. A file with no
+  `:version` line is version 1, a version strum does not know is an error.
+- `--tspec-version N` reads every file as version N, whatever it declares.
+
 ### Changed
 
 - Verdict lines start with `<file>:<line>`, the file as found from the current

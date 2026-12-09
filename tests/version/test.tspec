@@ -1,0 +1,54 @@
+:test version_may_follow_blank_lines
+:command run
+:blob executable 15
+../../out/strum
+:blob args 20
+fixtures/v2.tspec.in
+:int return 0
+:blob stdout_contains 24
+fixtures/v2.tspec.in:3 t
+:test a_newer_version_is_refused
+:command run
+:blob executable 15
+../../out/strum
+:blob args 20
+fixtures/v3.tspec.in
+:int return 2
+:blob stdout_contains 56
+fixtures/v3.tspec.in:1: This file needs .tspec version 3
+:test version_must_be_the_first_line
+:command run
+:blob executable 15
+../../out/strum
+:blob args 22
+fixtures/late.tspec.in
+:int return 2
+:blob stdout_contains 73
+fixtures/late.tspec.in:2: ':version' has to be the first line of the file
+:test version_must_be_a_number
+:command run
+:blob executable 15
+../../out/strum
+:blob args 21
+fixtures/bad.tspec.in
+:int return 2
+:blob stdout_contains 46
+fixtures/bad.tspec.in:1: Invalid version 'two'
+:test tspec_version_reads_every_file_as_that_version
+:command run
+:blob executable 15
+../../out/strum
+:blob args 38
+--tspec-version 2 fixtures/v3.tspec.in
+:int return 0
+:blob stdout_contains 24
+fixtures/v3.tspec.in:2 t
+:test tspec_version_must_be_one_strum_reads
+:command run
+:blob executable 15
+../../out/strum
+:blob args 38
+--tspec-version 3 fixtures/v2.tspec.in
+:int return 3
+:blob stdout_contains 39
+--tspec-version must be 1 to 2, not '3'

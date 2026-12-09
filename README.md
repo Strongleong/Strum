@@ -46,6 +46,7 @@ is an error.
 | `-c`, `--color`     | `auto` (default), `always`, `never`                           |
 | `-n`, `--noescape`  | Do not escpae blob content                                    |
 | `--gitignore`       | Generate .gitignore entry for .side_effects folder                 |
+| `--tspec-version`   | read every file as this `.tspec` version, whatever it declares |
 | `-V`, `--version`   | print the version                                             |
 | `-h`, `--help`      | print usage                                                   |
 
@@ -85,7 +86,9 @@ that could not be started and why.
 
 ## Writing tests
 
-The format is specified in [`spec/tspec_specification_v1.txt`](spec/tspec_specification_v1.txt).
+The format is specified in [`spec/tspec_specification_v2.txt`](spec/tspec_specification_v2.txt).
+A file starting with `:version 2` is version 2; a file with no `:version` line
+is version 1, specified in [`spec/tspec_specification_v1.txt`](spec/tspec_specification_v1.txt).
 The short version:
 
 ```
