@@ -1,0 +1,27 @@
+:test a_command_that_overruns_its_timeout_fails
+:command run
+:blob executable 18
+../../../out/strum
+:blob args 27
+fixtures/times_out.tspec.in
+:int timeout_ms 15000
+:int return 1
+:blob stdout_contains 26
+exceeded its 300ms timeout
+:test a_command_reading_stdin_gets_eof_instead_of_hanging
+:command run
+:blob executable 4
+bash
+:blob args 68
+-c "../../../out/strum fixtures/reads_stdin.tspec.in < /dev/urandom"
+:int timeout_ms 20000
+:int return 0
+:test commands_run_in_the_directory_of_their_tspec
+:command pwd_ends_with_test_dir
+:blob executable 4
+bash
+:blob args 18
+-c "basename $PWD"
+:blob stdout 8
+process
+

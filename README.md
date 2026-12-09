@@ -181,14 +181,17 @@ there. Of a field used once, such as `return`, the most specific value wins:
 ./build -r
 ```
 
-Each directory covers one area — `parser`, `streaming`, `diagnostics`,
-`exit_codes`, and so on. Tests that need to inspect strum's own behaviour
-invoke `../../out/strum` on a fixture in `fixtures/`. Fixtures use the
-`.tspec.in` extension so discovery, which only picks up `*.tspec`, does not
-try to run them directly.
+- `tests/v1/` covers the features of `.tspec` version 1,
+- `tests/v2/` what version 2 adds and changes,
+- `tests/strum/` strum itself: its flags, output, exit codes and diagnostics.
 
-**The binary path is baked into those fixtures.** If you change the output
-directory, update `../../out/strum` in `tests/*/test.tspec` to match.
+Each directory under them covers one area. Tests that need to inspect strum's
+own behaviour invoke `../../../out/strum` on a fixture in `fixtures/`. Fixtures
+use the `.tspec.in` extension so discovery, which only picks up `*.tspec`,
+does not try to run them directly.
+
+**The binary path is baked into the tests.** If you change the output
+directory, update `../../../out/strum` in `tests/*/*/test.tspec` to match.
 
 ## Limits
 
