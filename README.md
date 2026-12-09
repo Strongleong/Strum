@@ -17,15 +17,15 @@ Compile it once, then use the binary:
 ``` bash
 cc build.c -o build
 
-./build          # compile every example into ./out
-./build test     # run the .tspec suite
-./build clean    # empty the output directory
+./build                     # compile strum into ./out/strum
+./build test -t ./out/strum # run the .tspec suite with the strum just built
+./build clean               # empty the output directory
 ```
 
 Run `./build help` for more info.
 
-`strum.c` needs C11 for `_Static_assert`. Clang and GCC accept it under
-`-std=c99` as an extension, but `-std=c11` is what the build uses.
+`strum.c` uses C11's `_Static_assert`. The build compiles with `-std=c99`,
+where GCC and Clang accept it as an extension; MSVC gets `/std:c11`.
 
 ## Usage
 
@@ -161,11 +161,11 @@ and still be compared byte for byte.
 ## Roadmap
 
 Planned:
-  - Windows support (in progress: builds, cannot run commands yet)
   - Parallel .tspec execution
   - Record mode (saves output of commands as expected)
 
 Done:
+  - Windows support (MinGW and MSVC)
   - Runs and evaluates .tspec files
 
 ## Credits
