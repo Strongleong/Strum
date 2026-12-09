@@ -21,6 +21,8 @@
 - `:only` and `:skip` (version 2) limit a test or a command to some
   platforms, `:skip always` turns it off. A skipped test is reported as
   `skip`, and the summary counts them.
+- `@platform` after a field or a check (version 2) limits it to that
+  platform or family. Of a field used once, the most specific value wins.
 - `--platform NAME` runs as if on another platform, for example to check with
   `--dry-run` what runs on Windows. `-v` shows the platform.
 

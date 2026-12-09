@@ -235,6 +235,8 @@ typedef struct TspecAssertion {
   uint32_t           line;
   // NOTE: a :text field, spec 6.3: "\r\n" in the output counts as "\n".
   uint8_t            text;
+  // NOTE: spec 12.3, see strum_add_field.
+  uint8_t            rank;
 
   union {
     int32_t   as_int;
@@ -252,6 +254,11 @@ typedef struct TspecCommand {
   TspecBlob args;
 
   int32_t timeout_ms;
+
+  // NOTE: spec 12.3, see strum_add_field.
+  uint8_t executable_rank;
+  uint8_t args_rank;
+  uint8_t timeout_rank;
 
   TspecAssertion assertions[TSPEC_MAX_ASSERTIONS];
   size_t         assertion_count;
@@ -1131,9 +1138,13 @@ static uint8_t tspec_reader_read_blob_field(TspecReader *reader, const char *res
 // NOTE: a tag can never shadow a longer tag, because the character after it
 // must be a space: ":file_contains ..." cannot be read as ":file". Table order
 // therefore carries no meaning.
-static const char *tspec_match_tag(const char *line, const char *tag) {
+// NOTE: `at` is the platform name after "@" (spec 12.3), not terminated, and
+// `at_len` is 0 when there is none.
+static const char *tspec_match_tag(const char *line, const char *tag, const char **at, size_t *at_len) {
   assert(line);
   assert(tag);
+  assert(at);
+  assert(at_len);
 
   if (*line != ':') {
     return NULL;
@@ -1147,6 +1158,13 @@ static const char *tspec_match_tag(const char *line, const char *tag) {
   }
 
   line += tag_len;
+  *at_len = 0;
+
+  if (*line == '@') {
+    *at     = line + 1;
+    *at_len = strcspn(*at, " ");
+    line    = *at + *at_len;
+  }
 
   if (*line != ' ') {
     return NULL;
@@ -1155,12 +1173,12 @@ static const char *tspec_match_tag(const char *line, const char *tag) {
   return line + 1;
 }
 
-static const TspecDirectiveDef *tspec_match_directive(const char *line, const char **rest_out) {
+static const TspecDirectiveDef *tspec_match_directive(const char *line, const char **rest_out, const char **at, size_t *at_len) {
   assert(line);
   assert(rest_out);
 
   for (size_t i = 0; i < sizeof(tspec_directives) / sizeof(tspec_directives[0]); i++) {
-    const char *rest = tspec_match_tag(line, tspec_directives[i].tag);
+    const char *rest = tspec_match_tag(line, tspec_directives[i].tag, at, at_len);
 
     if (rest) {
       *rest_out = rest;
@@ -3218,6 +3236,86 @@ static uint8_t strum_parse_only_or_skip(const TspecReader *reader, const TspecDi
   return 1;
 }
 
+static void strum_remove_assertion(TspecCommand *cmd, size_t index) {
+  assert(cmd);
+  assert(index < cmd->assertion_count);
+
+  memmove(&cmd->assertions[index], &cmd->assertions[index + 1], (cmd->assertion_count - index - 1) * sizeof(cmd->assertions[0]));
+  cmd->assertion_count--;
+}
+
+// NOTE: spec 12.3. `rank` is how specific a field is here: 1 without "@", 2
+// for this family, 3 for this platform, 0 for another platform. Of a field
+// that is used once, the value of the highest rank wins, and the values of one
+// rank behave as they do without "@". A field that does not count here is
+// still read, into `ignored`, so that its mistakes show on every platform.
+static uint8_t strum_add_field(StrumRunner *runner, const TspecDirectiveDef *def, const char *rest, uint8_t rank) {
+  LOGCIE_TRACE("strum_add_field(%p, \"%s\", \"%s\", %u)", (void *)runner, def->tag, rest, rank);
+
+  assert(runner);
+  assert(def);
+  assert(rest);
+
+  static TspecCommand ignored;
+
+  TspecCommand      *cmd  = &runner->cmd;
+  uint8_t           *held = NULL;
+  TspecAssertionType type = TspecAssertionType_Count;
+
+  switch (def->id) {
+    case TSPEC_DIR_EXECUTABLE: held = &cmd->executable_rank; break;
+    case TSPEC_DIR_ARGS:       held = &cmd->args_rank; break;
+    case TSPEC_DIR_TIMEOUT_MS: held = &cmd->timeout_rank; break;
+    case TSPEC_DIR_RETURN:     type = TSPEC_ASSERT_RETURN; break;
+    case TSPEC_DIR_STDOUT:     type = TSPEC_ASSERT_STDOUT; break;
+    case TSPEC_DIR_STDERR:     type = TSPEC_ASSERT_STDERR; break;
+    default:                   break;
+  }
+
+  uint8_t best = held ? *held : 0;
+
+  for (size_t i = 0; i < cmd->assertion_count; i++) {
+    if (cmd->assertions[i].type == type && cmd->assertions[i].rank > best) {
+      best = cmd->assertions[i].rank;
+    }
+  }
+
+  if (rank == 0 || rank < best) {
+    ignored.assertion_count = 0;
+    ignored.executable.size = 0;
+    memcpy(ignored.name, cmd->name, sizeof(ignored.name));
+    return tspec_parse_command_field(&runner->reader, &ignored, def, rest);
+  }
+
+  if (rank > best && held) {
+    switch (def->id) {
+      case TSPEC_DIR_EXECUTABLE: cmd->executable.size = 0; break;
+      case TSPEC_DIR_ARGS:       cmd->args.size = 0; break;
+      default:                   cmd->timeout_ms = 0; break;
+    }
+  }
+
+  for (size_t i = cmd->assertion_count; rank > best && i > 0; i--) {
+    if (cmd->assertions[i - 1].type == type) {
+      strum_remove_assertion(cmd, i - 1);
+    }
+  }
+
+  size_t count = cmd->assertion_count;
+
+  if (!tspec_parse_command_field(&runner->reader, cmd, def, rest)) {
+    return 0;
+  }
+
+  if (held) {
+    *held = rank;
+  } else if (cmd->assertion_count > count) {
+    cmd->assertions[count].rank = rank;
+  }
+
+  return 1;
+}
+
 static uint8_t strum_run_stream(StrumRunner *runner) {
   LOGCIE_TRACE("strum_run_stream(%p)", (void *)runner);
 
@@ -3235,8 +3333,10 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
       continue;
     }
 
-    const char              *rest = NULL;
-    const TspecDirectiveDef *def  = tspec_match_directive(line, &rest);
+    const char              *rest   = NULL;
+    const char              *at     = NULL;
+    size_t                   at_len = 0;
+    const TspecDirectiveDef *def    = tspec_match_directive(line, &rest, &at, &at_len);
 
     if (!def) {
       LOGCIE_ERROR("%s:%u: Unknown directive '%s'", runner->reader.path, runner->reader.line_number, line);
@@ -3259,6 +3359,38 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
     if (def->since > runner->version) {
       LOGCIE_ERROR("%s:%u: ':%s' needs ':version %u' as the first line of the file", runner->reader.path, runner->reader.line_number, def->tag, def->since);
       return 0;
+    }
+
+    uint8_t rank = 1;
+
+    if (at_len > 0) {
+      if (runner->version < 2) {
+        LOGCIE_ERROR("%s:%u: '@' needs ':version 2' as the first line of the file", runner->reader.path, runner->reader.line_number);
+        return 0;
+      }
+
+      switch (def->id) {
+        case TSPEC_DIR_TEST:
+        case TSPEC_DIR_COMMAND:
+        case TSPEC_DIR_VERSION:
+        case TSPEC_DIR_ONLY:
+        case TSPEC_DIR_SKIP:    {
+          LOGCIE_ERROR("%s:%u: ':%s' cannot be for one platform", runner->reader.path, runner->reader.line_number, def->tag);
+          return 0;
+        }
+
+        default: break;
+      }
+
+      strum_check_platform_name(&runner->reader, at, at_len);
+
+      if (strum_name_is(at, at_len, strum_platform.name)) {
+        rank = 3;
+      } else if (strum_name_is(at, at_len, strum_platform.family)) {
+        rank = 2;
+      } else {
+        rank = 0;
+      }
     }
 
     if (strum_pedantic && runner->version >= 2 && strcmp(def->tag, "file_contains") == 0) {
@@ -3339,7 +3471,7 @@ static uint8_t strum_run_stream(StrumRunner *runner) {
           return 0;
         }
 
-        if (!tspec_parse_command_field(&runner->reader, &runner->cmd, def, rest)) {
+        if (!strum_add_field(runner, def, rest, rank)) {
           return 0;
         }
 

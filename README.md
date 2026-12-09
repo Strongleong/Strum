@@ -149,6 +149,14 @@ and `dos`. `:skip always` turns it off. What is not run is reported as `skip`:
 :only posix
 ```
 
+A field or a check followed by `@` and a platform or family exists only
+there. Of a field used once, such as `return`, the most specific value wins:
+
+```
+:int return -11
+:int return@windows -1073741819
+```
+
 ### Conventions
 
 - One `.tspec` file per directory. Two would fight over the same

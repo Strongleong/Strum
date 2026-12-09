@@ -88,3 +88,70 @@ fixtures/only_needs_v2.tspec.in
 :int return 2
 :blob stdout_contains 91
 fixtures/only_needs_v2.tspec.in:2: ':only' needs ':version 2' as the first line of the file
+:test at_platform_on_linux
+:command run
+:blob executable 15
+../../out/strum
+:blob args 37
+--platform linux fixtures/at.tspec.in
+:int return 0
+:blob stdout_contains 37
+tests:    6 total, 6 passed, 0 failed
+:test at_platform_on_windows
+:command run
+:blob executable 15
+../../out/strum
+:blob args 39
+--platform windows fixtures/at.tspec.in
+:int return 1
+:blob stdout_contains 37
+tests:    6 total, 0 passed, 6 failed
+:test at_platform_on_macos
+:command run
+:blob executable 15
+../../out/strum
+:blob args 37
+--platform macos fixtures/at.tspec.in
+:int return 1
+:blob stdout_contains 37
+tests:    6 total, 3 passed, 3 failed
+:blob stdout_contains 51
+fixtures/at.tspec.in:7 most_specific_return_wins::c
+:test a_field_for_another_platform_is_still_checked
+:command run
+:blob executable 15
+../../out/strum
+:blob args 47
+--platform linux fixtures/at_bad_value.tspec.in
+:int return 2
+:blob stdout_contains 58
+fixtures/at_bad_value.tspec.in:7: Invalid return value 'x'
+:test at_is_only_for_fields_and_checks
+:command run
+:blob executable 15
+../../out/strum
+:blob args 28
+fixtures/at_on_test.tspec.in
+:int return 2
+:blob stdout_contains 66
+fixtures/at_on_test.tspec.in:3: ':test' cannot be for one platform
+:test at_needs_version_2
+:command run
+:blob executable 15
+../../out/strum
+:blob args 29
+fixtures/at_needs_v2.tspec.in
+:int return 2
+:blob stdout_contains 85
+fixtures/at_needs_v2.tspec.in:5: '@' needs ':version 2' as the first line of the file
+:test an_unknown_platform_after_at_is_a_warning
+:command run
+:blob executable 15
+../../out/strum
+:blob args 48
+-q --platform linux fixtures/at_unknown.tspec.in
+:int return 0
+:blob stdout 71
+[STRUM] WARN:  fixtures/at_unknown.tspec.in:7: Unknown platform 'linx'
+
+:file_missing 7 nothing
