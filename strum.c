@@ -1968,7 +1968,8 @@ static void strum_report_start_failure(const TspecCommand *cmd, const char *base
   result->start_failure.stage = stage;
   result->start_failure.error = strum_errno_from_win32(error);
 
-  const char *what = stage == STRUM_CHILD_CHDIR ? "enter the test directory" : stage == STRUM_CHILD_STDIN ? "open NUL for stdin" : "execute";
+  const char *what = stage == STRUM_CHILD_CHDIR ? "enter the test directory" : stage == STRUM_CHILD_STDIN ? "open NUL for stdin"
+                                                                                                          : "execute";
 
   LOGCIE_ERROR("Command '%s' could not %s: %s (error %lu)", cmd->name, what, strerror(result->start_failure.error), (unsigned long)error);
 
@@ -2928,12 +2929,12 @@ static size_t strum_log_writer(void *user_data, const Logcie_Log *log, const cha
 
 // NOTE: a warning about the file rather than detail of the test it is in, so it
 // is shown even when that test passes or is not run.
-#define STRUM_WARN_ABOUT_FILE(...)              \
-  do {                                          \
-    StrumReport *held_  = strum_active_report;  \
-    strum_active_report = NULL;                 \
-    LOGCIE_WARN(__VA_ARGS__);                   \
-    strum_active_report = held_;                \
+#define STRUM_WARN_ABOUT_FILE(...)             \
+  do {                                         \
+    StrumReport *held_  = strum_active_report; \
+    strum_active_report = NULL;                \
+    LOGCIE_WARN(__VA_ARGS__);                  \
+    strum_active_report = held_;               \
   } while (0)
 
 static void strum_report_begin(StrumReport *report) {
