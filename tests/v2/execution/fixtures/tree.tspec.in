@@ -1,0 +1,9 @@
+:version 2
+
+:test t
+:command c
+:blob executable 4
+bash
+:blob args 47
+-c "sleep 1 && touch .side_effects/late & wait"
+:int timeout_ms 200

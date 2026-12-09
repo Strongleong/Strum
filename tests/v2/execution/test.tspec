@@ -1,0 +1,45 @@
+:version 2
+
+:test a_name_with_a_slash_is_a_path_from_the_base_directory
+:command run
+:blob executable 18
+../../../out/strum
+:blob args 2
+-V
+:int return 0
+:test a_name_without_a_slash_is_looked_up_on_path
+:command run
+:blob executable 4
+true
+:int return 0
+:test a_backslash_and_a_missing_exe_are_fine_on_dos
+:only dos
+:command run
+:blob executable 18
+..\..\..\out\strum
+:blob args 2
+-V
+:int return 0
+:test the_environment_is_inherited
+:command run
+:blob executable 4
+bash
+:blob args 22
+-c "test -n ""$PATH"""
+:int return 0
+:test a_timeout_kills_every_process_the_command_started
+:command run
+:blob executable 18
+../../../out/strum
+:blob args 22
+fixtures/tree.tspec.in
+:int return 1
+:blob stdout_contains 26
+exceeded its 200ms timeout
+:command wait
+:blob executable 5
+sleep
+:blob args 1
+2
+:int return 0
+:file_missing 27 fixtures/.side_effects/late
