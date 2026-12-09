@@ -46,6 +46,7 @@ is an error.
 | `-c`, `--color`     | `auto` (default), `always`, `never`                           |
 | `-n`, `--noescape`  | Do not escpae blob content                                    |
 | `--gitignore`       | Generate .gitignore entry for .side_effects folder                 |
+| `--pedantic`        | warn about what still works but is outdated: a missing `:version` line |
 | `--tspec-version`   | read every file as this `.tspec` version, whatever it declares |
 | `-V`, `--version`   | print the version                                             |
 | `-h`, `--help`      | print usage                                                   |

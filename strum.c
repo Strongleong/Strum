@@ -156,6 +156,9 @@ static uint8_t strum_noescape = 0;
 // 0 when not given.
 static uint32_t strum_tspec_version = 0;
 
+// NOTE: --pedantic: warn about what still works but is outdated.
+static uint8_t strum_pedantic = 0;
+
 // ============================================================================
 // Types
 // ============================================================================
@@ -2890,6 +2893,14 @@ static uint8_t strum_start_version(StrumRunner *runner, const char *declared) {
       LOGCIE_ERROR("%s:%u: This file needs .tspec version %d, strum %s reads versions 1 to %d", reader->path, reader->line_number, version, STRUM_VERSION, STRUM_TSPEC_VERSION_MAX);
       return 0;
     }
+
+    if (strum_pedantic && strum_tspec_version > (uint32_t)version) {
+      LOGCIE_WARN("%s:%u: Declares version %d; change it to ':version %u'", reader->path, reader->line_number, version, strum_tspec_version);
+    }
+  } else if (strum_pedantic && strum_tspec_version) {
+    LOGCIE_WARN("%s:%u: No ':version' line; add ':version %u' as the first line", reader->path, reader->line_number, strum_tspec_version);
+  } else if (strum_pedantic) {
+    LOGCIE_WARN("%s:%u: No ':version' line, so it is read as version 1", reader->path, reader->line_number);
   }
 
   runner->version = strum_tspec_version ? strum_tspec_version : (uint32_t)version;
@@ -3430,6 +3441,7 @@ int32_t main(int32_t argc, char **argv) {
     optly_flag_enum("color", 'c', "When to colour output", optly_enum_values("auto", "auto", "always", "never")),
     optly_flag_bool("noescape", 'n', "Do not escape blob content", .value.as_bool = false),
     optly_flag_bool("gitignore", 0, "Generate .gitignore entry for .side_effects folder", .value.as_bool = false),
+    optly_flag_bool("pedantic", 0, "Warn about what still works but is outdated", .value.as_bool = false),
     optly_flag_string("tspec-version", 0, "Read every file as this .tspec version (1 or 2), whatever it declares", .value.as_string = NULL),
     OPTLY_NULL_FLAG,
   };
@@ -3473,7 +3485,8 @@ int32_t main(int32_t argc, char **argv) {
     strum_noescape = 1;
   }
 
-  strum_color = strum_color_from_name(optly_flag_value_enum(&cmd, "color"));
+  strum_color    = strum_color_from_name(optly_flag_value_enum(&cmd, "color"));
+  strum_pedantic = optly_flag_value_bool(&cmd, "pedantic") ? 1 : 0;
 
   const char *tspec_version = optly_flag_value_string(&cmd, "tspec-version");
 

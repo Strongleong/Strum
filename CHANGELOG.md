@@ -7,6 +7,8 @@
 - `.tspec` version 2 files: `:version 2` as the first line. A file with no
   `:version` line is version 1, a version strum does not know is an error.
 - `--tspec-version N` reads every file as version N, whatever it declares.
+- `--pedantic` warns about a file with no `:version` line, or, with
+  `--tspec-version`, one that declares an older version.
 
 ### Changed
 

@@ -52,3 +52,41 @@ fixtures/v3.tspec.in:2 t
 :int return 3
 :blob stdout_contains 39
 --tspec-version must be 1 to 2, not '3'
+:test pedantic_warns_about_a_missing_version
+:command run
+:blob executable 15
+../../out/strum
+:blob args 36
+--pedantic -q fixtures/none.tspec.in
+:int return 0
+:blob stdout 88
+[STRUM] WARN:  fixtures/none.tspec.in:1: No ':version' line, so it is read as version 1
+
+:test pedantic_is_quiet_about_a_declared_version
+:command run
+:blob executable 15
+../../out/strum
+:blob args 34
+--pedantic -q fixtures/v1.tspec.in
+:int return 0
+:blob stdout 0
+
+:test pedantic_with_tspec_version_says_what_to_add
+:command run
+:blob executable 15
+../../out/strum
+:blob args 54
+--pedantic -q --tspec-version 2 fixtures/none.tspec.in
+:int return 0
+:blob stdout 96
+[STRUM] WARN:  fixtures/none.tspec.in:1: No ':version' line; add ':version 2' as the first line
+
+:test pedantic_with_tspec_version_warns_about_an_older_version
+:command run
+:blob executable 15
+../../out/strum
+:blob args 52
+--pedantic -q --tspec-version 2 fixtures/v1.tspec.in
+:int return 0
+:blob stdout_contains 69
+fixtures/v1.tspec.in:1: Declares version 1; change it to ':version 2'
