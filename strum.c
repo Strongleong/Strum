@@ -98,6 +98,8 @@
 #define STRUM_NOTE(...)   LOGCIE_WARN_MOD(LOGCIE_MODULE ":NOTE", __VA_ARGS__)
 #define STRUM_DETAIL(...) LOGCIE_WARN_MOD(LOGCIE_MODULE ":INFO", __VA_ARGS__)
 
+#define STRUM_IS_FN_TYPE(fn, type) static_assert(_Generic(fn, type *: 1, default: 0), "Function " #fn " does not conform to type " #type)
+
 #define STRUM_EXIT_OK           0
 #define STRUM_EXIT_TESTS_FAILED 1
 #define STRUM_EXIT_ERROR        2
@@ -2386,6 +2388,8 @@ static size_t strum_log_writer(void *user_data, const Logcie_Log *log, const cha
   return fwrite(bytes, 1, len, (FILE *)user_data);
 }
 
+STRUM_IS_FN_TYPE(strum_log_writer, Logcie_WriterFn);
+
 // NOTE: printed at once instead of held in the test's report, so a passing test cannot hide it.
 #define STRUM_WARN_ABOUT_FILE(...)             \
   do {                                         \
@@ -3146,6 +3150,8 @@ static uint8_t strum_log_filter(const void *data, Logcie_Log *log) {
   return strncmp(log->module, LOGCIE_MODULE, len) == 0 && (log->module[len] == '\0' || log->module[len] == ':');
 }
 
+STRUM_IS_FN_TYPE(strum_log_filter, Logcie_FilterFn);
+
 typedef struct StrumLevel {
   const char *name;
   const char *label;
@@ -3254,6 +3260,8 @@ static size_t strum_log_formatter(Logcie_Writer *writer, void *user_data, Logcie
 
   return written;
 }
+
+STRUM_IS_FN_TYPE(strum_log_formatter, Logcie_FormatterFn);
 
 static Logcie_Sink strum_sink = {
   .formatter = {strum_log_formatter, NULL},
