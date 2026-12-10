@@ -121,7 +121,7 @@
 #define BUILD_CHANGELOG              "CHANGELOG.md"
 #define BUILD_COMPILE_COMMANDS       "compile_commands.json"
 
-static const char *const build_gcc_clang_common_flags[]  = {"-Wall", "-Wextra", NULL};
+static const char *const build_gcc_clang_common_flags[]  = {"-Wall", "-Wextra", "-pedantic", NULL};
 static const char *const build_gcc_clang_release_flags[] = {"-O3", NULL};
 static const char *const build_gcc_clang_debug_flags[]   = {"-O0", "-g3", NULL};
 static const char *const build_gcc_clang_include_flags[] = {"-I.", "-I./libs", NULL};
@@ -1780,16 +1780,7 @@ static bool compiler_uses_msvc_options(const char *compiler) {
 static bool build_command_gcc_clang(BuildCommand *command, const char *compiler, BuildLanguage language, const BuildOptions *options, const char *output, const char *const sources[]) {
   LOG_TRACE("build_command_gcc_clang(%p, \"%s\", %d, %p, \"%s\", %p)", (void *)command, compiler, language, (void *)options, output, (void *)sources);
 
-  const char *standard_flag =
-    language == BUILD_CPP
-      ? "-std=" BUILD_GCC_CLANG_CPP_STANDARD
-      : "-std=" BUILD_GCC_CLANG_C_STANDARD;
-
-  if (
-    !command_add(command, compiler) ||
-    !command_add(command, standard_flag) ||
-    !command_add_many(command, build_gcc_clang_common_flags)
-  ) {
+  if (!command_add(command, compiler) || !command_add_many(command, build_gcc_clang_common_flags)) {
     return false;
   }
 
