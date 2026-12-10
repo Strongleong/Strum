@@ -1,0 +1,45 @@
+:test a_pass_points_at_its_test
+:command run
+:blob executable 18
+../../../out/strum
+:blob args 23
+fixtures/where.tspec.in
+:int return 1
+:blob stdout_contains 32
+fixtures/where.tspec.in:1 passes
+:test a_mismatch_points_at_its_assertion
+:command run
+:blob executable 18
+../../../out/strum
+:blob args 23
+fixtures/where.tspec.in
+:int return 1
+:blob stdout_contains 46
+fixtures/where.tspec.in:13 stdout_differs::say
+:test a_missing_file_points_at_its_check
+:command run
+:blob executable 18
+../../../out/strum
+:blob args 23
+fixtures/where.tspec.in
+:int return 1
+:blob stdout_contains 51
+fixtures/where.tspec.in:20 file_is_missing::nothing
+:test a_timeout_points_at_timeout_ms
+:command run
+:blob executable 18
+../../../out/strum
+:blob args 23
+fixtures/where.tspec.in
+:int return 1
+:blob stdout_contains 41
+fixtures/where.tspec.in:28 too_slow::wait
+:test a_command_that_cannot_start_points_at_its_command
+:command run
+:blob executable 18
+../../../out/strum
+:blob args 23
+fixtures/where.tspec.in
+:int return 1
+:blob stdout_contains 46
+fixtures/where.tspec.in:34 cannot_start::ghost

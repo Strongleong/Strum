@@ -1,0 +1,13 @@
+:version 2
+
+:test t
+:command write
+:blob executable 4
+bash
+:blob args 39
+-c "printf 'a\r\n' > .side_effects/out"
+:int return 0
+:file_blob 17 .side_effects/out 2
+a
+
+:file_missing 7 nothing

@@ -1,0 +1,787 @@
+This one is also AI generated. And this time I am not sorry
+
+
+                     The .tspec Test Specification Format
+                                  Version 2
+
+Abstract
+
+   This document specifies the .tspec file format, a declarative test
+   description language intended for native toolchains and systems
+   programming projects.  A .tspec file describes commands to execute,
+   arguments, expected process results, and expected filesystem side
+   effects.  The format is designed for deterministic interpretation,
+   straightforward parsing in resource-constrained environments, and
+   binary-safe data handling.
+
+Status of This Memo
+
+   This memo defines an Experimental Protocol for the Internet community.
+   This document is a product of the individual contributors.  It does
+   not specify an Internet standard of any kind.  Discussion and
+   suggestions for improvement are requested.  Distribution of this memo
+   is unlimited.
+
+Table of Contents
+
+   1.  Introduction
+   2.  Terminology
+   3.  Design Goals and Non-Goals
+   4.  File Encoding
+   5.  Overall Structure
+       5.1.  Version
+   6.  Primitive Field Types
+       6.1.  Integer Field
+       6.2.  Blob Field
+       6.3.  Text Field
+   7.  Test Sections
+   8.  Command Sections
+   9.  Command Fields
+       9.1.  Execution configuration
+             9.1.1.  executable
+             9.1.2.  args
+             9.1.3.  timeout_ms
+       9.2.  Assertions
+             9.2.1.  return
+             9.2.2.  stdout
+             9.2.3.  stderr
+             9.2.4.  stdin
+             9.2.5.  stdout_contains
+             9.2.6.  stderr_contains
+   10. Filesystem Validation
+       10.1.  File Exists
+       10.2.  File Exists with Exact Content
+       10.3.  File Exists with Text Content
+       10.4.  File Missing
+   11. Execution Environment
+   12. Platforms
+       12.1.  Platform Names
+       12.2.  Skipping Tests and Commands
+       12.3.  Fields and Checks for One Platform
+   13. Examples
+       13.1.  Successful Compilation and Execution
+       13.2.  Expected Compilation Failure
+       13.3.  A Test for Several Platforms
+   14. Parsing Requirements
+   15. Extensibility and Forward Compatibility
+   Appendix A.  Keeping .tspec Files Intact (Non-Normative)
+
+1.  Introduction
+
+   The .tspec format provides a declarative mechanism for specifying
+   test cases that involve process execution and filesystem state
+   verification.  It is targeted at testing compilers, command-line
+   tools, system libraries, and build pipelines.  A .tspec file contains
+   one or more test sections, each composed of a sequence of command
+   sections and optional filesystem checks.  The format intentionally
+   avoids control flow, variables, and scripting constructs; all
+   behaviour is expressed as fixed expectations.
+
+   This document defines the syntax and semantics of .tspec version 2.
+   Parsers implementing this specification MUST interpret .tspec files
+   as described herein.
+
+2.  Terminology
+
+   The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
+   "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and
+   "OPTIONAL" in this document are to be interpreted as described in
+   BCP 14 [RFC2119] [RFC8174] when, and only when, they appear in all
+   capitals, as shown here.
+
+   Test:  A named, ordered collection of commands and filesystem checks.
+
+   Command:  A single process invocation with associated expectations.
+
+   Field:  A key-value pair within a section that conveys typed data
+      (integer, blob or text).
+
+   Test runner:  The program that parses a .tspec file, executes the
+      described commands, and validates results.
+
+   Base directory:  The directory that contains the .tspec file.
+
+3.  Design Goals and Non-Goals
+
+   The .tspec format is designed to meet the following goals:
+
+   o  Deterministic execution: given the same input files, a .tspec file
+      must yield the same pass/fail outcome.
+
+   o  Simple parser implementation: the grammar is regular enough to be
+      parsed with straightforward line-oriented code, suitable for C
+      language implementations.
+
+   o  Binary-safe fields: arbitrary byte sequences can be embedded
+      without escape sequences, using explicit size prefixes.
+
+   o  Viewable as text: a .tspec file is a binary format, like PNG or
+      ZIP, and tools have to treat it as one, since its sizes count
+      bytes.  Most of its bytes just happen to be ASCII, so it opens in
+      any text editor.
+
+   o  Append-only extensibility: new field types or section types can be
+      introduced without breaking existing parsers.
+
+   The format explicitly does NOT support:
+
+   o  Conditionals, loops, or variables.
+
+   o  Shell syntax, command substitution, or piping.
+
+   o  Regular expressions in matching.
+
+   o  Nested data structures.
+
+   o  Embedded scripts or dynamic evaluation.
+
+4.  File Encoding
+
+   A .tspec file is a binary-safe structured file format.
+   Control directives are textual. Blob content may contain
+   arbitrary bytes. Control lines (those beginning with a colon,
+   see Section 5) MUST consist of ASCII characters.  The content
+   portions of blob fields may contain arbitrary bytes,
+   including NUL (0x00).
+
+   Lines MUST be terminated by a single line feed character (U+000A,
+   "\n").  Carriage return (U+000D) is not part of the line ending.
+   Implementations MUST reject files containing carriage returns in
+   control lines.
+
+   All text outside of blob content SHOULD be encoded in UTF-8, but
+   parsers are not required to validate character encoding except for
+   control line structure.
+
+5.  Overall Structure
+
+   A .tspec file is a sequence of top-level sections, optionally
+   preceded by a ":version" line (Section 5.1).  The only top-level
+   section defined in this specification is the test section, delimited
+   by the tokens ":test". Within a test section, commands are introduced
+   by ":command" directives. Filesystem validation directives following a
+   command apply to that command until another ":command", ":test", or EOF
+   is encountered. Blank lines MAY appear anywhere and MUST be ignored.
+   Parsers MUST ignore horizontal whitespace preceding the ":" character
+   of a control directive.
+
+   The hierarchical structure can be represented as:
+
+   :version 2
+
+   :test <name>
+       :command <name>
+           fields...
+       filesystem checks...
+
+       :command <name>
+           fields...
+       filesystem checks...
+
+    :test <name>
+       ...
+
+5.1.  Version
+
+   The first line of a file that is not blank MAY declare the version of
+   this format the file is written in:
+
+   :version 2
+
+   o  A file that has no ":version" line is read as version 1.
+
+   o  ":version" MUST NOT appear anywhere else in the file.
+
+   o  A parser MUST reject a file declaring a version it does not
+      implement, before running anything in it.
+
+   o  Fields and directives added after version 1 are marked "Since:
+      version <n>" below.  A file that uses one MUST declare version <n>
+      or later; a parser MUST reject the file otherwise.
+
+6.  Primitive Field Types
+
+   A field consists of a type tag, a name, and a value.
+
+6.1.  Integer Field
+
+   An integer field is encoded as:
+
+   :int <name> <value>
+
+   where <value> is an optional minus sign followed by one or more
+   decimal digits (0-9).  The integer is interpreted as a signed decimal
+   number in base 10.  Leading zeros are permitted but not significant.
+   The field occupies a single line; no additional content follows.
+
+   Example:
+
+   :int return 0
+
+6.2.  Blob Field
+
+   A blob field spans two lines:
+
+   :blob <name> <size>
+   <content>
+
+   <size> is a non-negative decimal integer indicating the number of bytes
+   that follow.  Immediately after the newline terminating the first
+   line, exactly <size> bytes of content are read.  The content MUST be
+   followed by a newline character (U+000A), which is not included in
+   the size.  A blob is compared byte for byte.
+
+   Example:
+
+   :blob executable 3
+   gcc
+
+6.3.  Text Field
+
+   Since: version 2
+
+   A text field is written and read like a blob field:
+
+   :text <name> <size>
+   <content>
+
+   It differs in how it is compared: in the output it is compared with,
+   every "\r\n" counts as "\n".  The content itself MUST NOT contain a
+   carriage return or a NUL byte.
+
+   Text fields are for output whose line endings depend on the platform,
+   such as that of a C program on Windows, which writes "\n" as "\r\n".
+
+   Example:
+
+   :text stdout 12
+   hello world
+
+
+   matches both "hello world\n" and "hello world\r\n".  The size is 12
+   because the line feed after "hello world" is part of the content;
+   the empty line after it ends the field.
+
+7.  Test Sections
+
+   A test section begins with the line:
+
+   :test <name>
+
+   where <name> is a sequence of non-space ASCII characters.
+   The section ends with the next :test token or with EOF.
+
+   The remainder of the line after the directive forms the name.
+
+   A test section contains one or more command sections and their
+   associated filesystem checks.  The commands are executed in the
+   order they appear.  If any command fails validation, the test MUST
+   be marked as failed, and subsequent commands within the same test
+   section MUST NOT be executed.
+
+8.  Command Sections
+
+   A command section describes the execution of a single external
+   process.  It begins with the line:
+
+   :command <name>
+
+   where <name> is a sequence of non-space ASCII characters. The section
+   ends with the next :command token, :test token or with EOF.
+
+   The remainder of the line after the directive forms the name.
+
+   Within the command section, a set of fields define the process
+   invocation and expected results.  A command section MUST contain an
+   executable field; other fields are optional.  The order of fields
+   within a command section is not significant.
+
+9.  Command Fields
+
+   The following fields are defined for command sections.  Each lists
+   the types it may have.  A parser MUST reject a field with an unknown
+   name, or with a type its name does not allow.
+
+9.1  Execution configuration
+
+   The fields in this subsection describe the program to execute and
+   the environment in which it runs.  Collectively they form the
+   execution profile for a command.  Each of them SHOULD appear at most
+   once; if one appears several times, the last one is used.
+
+9.1.1.  executable
+
+   Type:  blob
+
+   The program to execute.  A name that contains a "/" is a path,
+   relative to the base directory unless it is absolute.  Any other
+   name is looked up on the search path (PATH).  On the dos family
+   (Section 12.1), "\" also makes a name a path, and a name that does
+   not exist as written is tried again with ".exe" appended.
+
+   Example:
+
+   :blob executable 3
+   gcc
+
+9.1.2.  args
+
+   Type:  blob
+
+   Raw command-line arguments passed to the executable.  The content is
+   a single string containing the arguments exactly as they should be
+   provided.
+
+   The test runner splits it into a list of arguments.  Arguments are
+   separated by one or more ASCII space characters (U+0020).  A double
+   quote character (U+0022) begins and ends a quoted argument; spaces
+   enclosed within quotes are preserved and do not terminate the
+   argument.  A literal double quote inside a quoted argument is
+   represented by two consecutive double quote characters.  No other
+   escape sequences are defined.
+
+   The program receives that list as it is.  No shell is involved, so
+   nothing is expanded, globbed or redirected.  A test that needs a
+   shell runs one, for example "sh -c" or "cmd /c".
+
+   On the dos family a program receives a single command line rather
+   than a list.  The runner writes the list into it so that the rules
+   of the C runtime split it back into the same list.
+
+   Example:
+
+   :blob args 28
+   gcc -o test.exe -Wall test.c
+
+   :blob args 27
+   ./test.exe "Hello world" -v
+
+9.1.3.  timeout_ms
+
+   Type:  integer
+
+   The maximum wall-clock time, in milliseconds, that the process is
+   allowed to run.  If the process does not terminate within this
+   duration, the test runner MUST terminate it and every process it
+   started, and MUST mark the command as failed.  If not specified, no
+   time limit is imposed.
+
+   Example:
+
+   :int timeout_ms 5
+
+9.2. Assertions
+
+   Assertion fields define the expected results of a command.
+   Multiple assertions of the same type (e.g., several
+   "stdout_contains" fields) MAY appear within a single command
+   section.  Each assertion MUST be evaluated independently; if any
+   assertion fails, the command fails.  The order in which assertions
+   are declared SHOULD be preserved by the parser for diagnostic
+   output, but the pass/fail outcome does not depend on ordering.
+
+9.2.1.  return
+
+   Type:  integer
+
+   The expected exit code of the process.  If omitted, no exit code
+   validation is performed.
+
+   On the posix family, a process killed by a signal has the negated
+   signal number, for example -9 for SIGKILL.  On the dos family, the
+   32-bit exit code is read as a signed integer, so a crash with
+   0xC0000005 (access violation) is -1073741819.
+
+   Example:
+
+   :int return 0
+
+9.2.2.  stdout
+
+   Type:  blob or text
+
+   If present, the entire standard output of the process MUST equal
+   the content.  Any mismatch constitutes a command failure.
+
+   Example:
+
+   :blob stdout 12
+   hello world
+
+
+9.2.3.  stderr
+
+   Type:  blob or text
+
+   Equivalent to stdout but for the standard error stream.
+
+9.2.4.  stdin
+
+   Type:  blob
+
+   This field is reserved for future versions.  Implementations MUST
+   reject it.  A command's standard input is empty (Section 11).
+
+9.2.5.  stdout_contains
+
+   Type:  blob or text
+
+   The content MUST occur somewhere in the standard output of the
+   process.  The match is exact and case-sensitive, without regular
+   expressions.  If it is not found, the command fails.
+
+   Example:
+
+   :blob stdout_contains 7
+   success
+
+9.2.6.  stderr_contains
+
+   Type:  blob or text
+
+   Equivalent to stdout_contains but applied to standard error.
+
+10.  Filesystem Validation
+
+   Filesystem checks are placed after a command section, before the
+   next command section or the end of the enclosing test section.  They
+   verify side effects left by the preceding command.  If any check
+   fails, the test is marked as failed and further commands are not
+   executed.
+
+   A path in a filesystem check is relative to the base directory
+   unless it is absolute.  "/" separates path components on every
+   platform; on the dos family "\" does as well.
+
+10.1.  File Exists
+
+   The ":file" directive asserts that a file or directory exists at a
+   given path.  Syntax:
+
+   :file <path-length> <path>
+
+   <path-length> is a decimal integer specifying the number of bytes
+   that form the path.  The path bytes follow a single space (U+0020)
+   and occupy exactly that many bytes; the line ends with a newline.
+   The test runner MUST verify that a filesystem entry exists at
+   <path>.  If no entry exists, the check fails.
+
+   Example:
+
+   :file 15 logs/output.log
+
+10.2.  File Exists with Exact Content
+
+   Since: version 2
+
+   The ":file_blob" directive asserts that a file exists and that its
+   entire content matches a given byte sequence exactly.  Syntax:
+
+   :file_blob <path-length> <path> <content-size>
+   <content>
+
+   The line begins with the token ":file_blob", followed by
+   <path-length> (decimal byte count of the path), a space, the path
+   bytes, a space, and <content-size> (decimal byte count of the
+   expected content).  After the newline, exactly <content-size>
+   bytes of expected content follow, then a final newline.  The test
+   runner MUST confirm that the file at <path> exists and that its
+   bytes are exactly the given content.  Any mismatch fails the check.
+
+   ":file_contains" is the version 1 name of ":file_blob" and means the
+   same in every version.
+
+   Example:
+
+   :file_blob 13 logs/test.log 11
+   hello world
+
+10.3.  File Exists with Text Content
+
+   Since: version 2
+
+   The ":file_text" directive is written like ":file_blob" and asserts
+   that a file exists and that its content equals the given content,
+   with every "\r\n" in the file counted as "\n".  The content follows
+   the rules of a text field (Section 6.3).
+
+   Example:
+
+   :file_text 13 logs/test.log 12
+   hello world
+
+
+   matches a file holding "hello world\n" and one holding
+   "hello world\r\n".
+
+10.4.  File Missing
+
+   The ":file_missing" directive asserts that no filesystem entry
+   exists at the given path.  Syntax:
+
+   :file_missing <path-length> <path>
+
+   <path-length> is the decimal byte count of the path; the path
+   bytes follow a single space.  If any file, directory, or other
+   entry exists at <path>, the check fails.
+
+   Example:
+
+   :file_missing 8 temp.txt
+
+11.  Execution Environment
+
+   Every command runs as a new process, with:
+
+   o  the base directory as its working directory;
+
+   o  an empty standard input, which reads as end-of-file at once;
+
+   o  its standard output and standard error captured separately;
+
+   o  the environment variables of the test runner.
+
+12.  Platforms
+
+   Some tests cannot be the same on every operating system: the exit
+   code of a crash differs, a program may exist on one system only.
+   The constructs in this section let one file serve several systems.
+
+12.1.  Platform Names
+
+   This version names the following platforms, each in one family:
+
+      Platform   Family
+      --------   ------
+      linux      posix
+      macos      posix
+      freebsd    posix
+      netbsd     posix
+      openbsd    posix
+      windows    dos
+
+   The name of a family stands for all of its platforms.  The test
+   runner knows which platform it runs on.
+
+   A name that is not listed here MUST NOT be rejected, so that files
+   using platforms added later still parse; it simply never matches.
+   A parser SHOULD warn about it, as it is most often a typo.
+
+12.2.  Skipping Tests and Commands
+
+   Since: version 2
+
+   A test or a command can be limited to some platforms, or switched
+   off:
+
+   :only <name> [<name> ...]
+   :skip <name> [<name> ...]
+   :skip always
+
+   Placed in a test section before its first ":command", the directive
+   applies to the test; placed in a command section, it applies to that
+   command.  ":only" runs it only on the platforms named, ":skip" runs
+   it everywhere except on them, and ":skip always" never runs it.
+
+   What is not run is reported as skipped, neither passed nor failed.
+   A skipped command does not stop the commands after it.
+
+   Example:
+
+   :test killed_by_a_signal
+   :only posix
+
+12.3.  Fields and Checks for One Platform
+
+   Since: version 2
+
+   The name of a field, or the directive of a filesystem check, may be
+   followed by "@" and a platform or family name, with no space:
+
+   :int return@windows -1073741819
+   :file@dos 21 .side_effects/app.exe
+
+   Such a field or check exists only on the platforms it names; on any
+   other it is ignored.
+
+   If this leaves a field that may appear only once with several
+   values, the most specific one is used: the one for the platform,
+   then the one for its family, then the one without "@".  Fields that
+   may appear several times (stdout_contains, stderr_contains) all
+   apply.
+
+   Example: the command below expects -11 (SIGSEGV) on the posix
+   family and -1073741819 (access violation) on Windows, and the word
+   "Segmentation" on standard error everywhere but Windows.
+
+   :int return -11
+   :int return@windows -1073741819
+   :blob stderr_contains@posix 12
+   Segmentation
+
+13.  Examples
+
+   This section provides complete, non-normative examples.
+
+13.1.  Successful Compilation and Execution
+
+   :test pedantic_enabled
+
+   :command compile
+
+   :blob executable 3
+   gcc
+
+   :blob args 46
+   test.c -pedantic -DLOGCIE_PEDANTIC -o test.exe
+
+   :int return 0
+
+   :command run
+
+   :blob executable 10
+   ./test.exe
+
+   :int return 0
+
+   :blob stdout_contains 7
+   success
+
+   :file_blob 13 logs/test.log 11
+   hello world
+
+13.2.  Expected Compilation Failure
+
+   :test pedantic_disabled
+
+   :command compile
+
+   :blob executable 3
+   gcc
+
+   :blob args 18
+   test.c -o test.exe
+
+   :int return 1
+
+   :blob stderr_contains 24
+   LOGCIE_INFO_VA undefined
+
+13.3.  A Test for Several Platforms
+
+   The compiler names its output "hello" or, on Windows, "hello.exe";
+   the runner finds either as "./.side_effects/hello".  The output is
+   compared as text, so the "\r\n" a C program writes on Windows
+   matches.  The second test runs only where signals exist.
+
+   :version 2
+
+   :test hello
+
+   :command compile
+
+   :blob executable 2
+   cc
+
+   :blob args 30
+   hello.c -o .side_effects/hello
+
+   :int return 0
+
+   :file@posix 19 .side_effects/hello
+
+   :file@dos 23 .side_effects/hello.exe
+
+   :command run
+
+   :blob executable 21
+   ./.side_effects/hello
+
+   :int return 0
+
+   :text stdout 6
+   hello
+
+
+   :test killed_by_a_signal
+   :only posix
+
+   :command kill_itself
+
+   :blob executable 2
+   sh
+
+   :blob args 12
+   -c "kill $$"
+
+   :int return -15
+
+14.  Parsing Requirements
+
+   A conforming parser MUST process a .tspec file according to the
+   following rules:
+
+   o  Lines beginning with a colon (':') that are not recognised as
+      valid directives defined by this specification MUST cause a
+      parse error unless the parser is explicitly configured to allow
+      unknown directives.
+
+   o  Binary content sizes MUST be honoured exactly; reading fewer or
+      more bytes than declared is an error.
+
+   o  A parser SHOULD preserve binary content without modification,
+      including NUL bytes and non-UTF-8 sequences, when used for
+      matching.
+
+   o  The order of commands within a test section is significant and
+      MUST be preserved.  The order of fields inside a command section
+      is not significant.
+
+   o  Skipped tests and commands, and fields and checks for other
+      platforms, MUST still be parsed and checked for errors, so that a
+      mistake shows on every platform.
+
+15.  Extensibility and Forward Compatibility
+
+     Future extensions MAY introduce new directives and field types.
+     Parsers compliant with an earlier revision of this specification
+     MUST reject unknown directives unless explicitly configured otherwise.
+
+Appendix A.  Keeping .tspec Files Intact (Non-Normative)
+
+   A .tspec file opens in a text editor, but its sizes count bytes
+   exactly, so any tool that changes bytes behind its author's back
+   breaks it.  Two such tools are common.
+
+A.1.  Git
+
+   On Windows, Git converts line endings to "\r\n" on checkout by
+   default ("core.autocrlf"), which breaks every size in the file and
+   puts carriage returns in control lines (Section 4).  Tell Git to
+   leave .tspec files alone, in a .gitattributes file at the root of
+   the repository:
+
+      *.tspec -text
+
+   along with any fixture whose bytes a test compares.
+
+   Do not use "binary" for this.  It also switches off diffs and
+   merges, so changes to the file can no longer be read.  "-text" only
+   stops the conversion; Git still shows the file as text whenever it
+   holds no NUL bytes.
+
+   Do not use "text eol=lf" either.  It converts on commit too, so a
+   blob that is meant to hold "\r\n" would be changed.
+
+A.2.  Editors
+
+   Editors that remove trailing whitespace, or add a missing newline
+   at the end of a file, change payloads the same way.  Turn both off
+   for .tspec files, for example in an .editorconfig:
+
+      [*.tspec]
+      trim_trailing_whitespace = false
+      insert_final_newline = false
+
+   A payload that ends a line with a space is the usual victim: the
+   space is removed and the size no longer matches.

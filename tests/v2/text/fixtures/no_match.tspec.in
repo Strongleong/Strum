@@ -1,0 +1,28 @@
+:version 2
+
+:test a_lone_cr_is_not_a_line_ending
+:command run
+:blob executable 6
+printf
+:blob args 4
+a\rb
+:text stdout 2
+ab
+:test a_final_cr_is_kept
+:command run
+:blob executable 6
+printf
+:blob args 3
+a\r
+:text stdout 1
+a
+:test blob_still_sees_the_cr
+:command run
+:blob executable 6
+printf
+:blob args 5
+a\r\n
+:blob stdout 2
+a
+
+:int return 0

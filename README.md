@@ -24,9 +24,6 @@ cc build.c -o build
 
 Run `./build help` for more info.
 
-`strum.c` uses C11's `_Static_assert`. The build compiles with `-std=c99`,
-where GCC and Clang accept it as an extension; MSVC gets `/std:c11`.
-
 ## Usage
 
 ```sh
@@ -38,6 +35,12 @@ target, `strum` looks for `tests/`; if that directory does not exist there is
 simply nothing to run. A target named on the command line that does not exist
 is an error.
 
+To move a suite to `.tspec` version 2, this lists every line to change:
+
+```sh
+strum --tspec-version 2 --pedantic --dry-run tests
+```
+
 | flag                | meaning                                                       |
 | ---                 | ---                                                           |
 | `-v`, `--verbose`   | show every command and assertion, not just failures           |
@@ -46,6 +49,10 @@ is an error.
 | `-c`, `--color`     | `auto` (default), `always`, `never`                           |
 | `-n`, `--noescape`  | Do not escpae blob content                                    |
 | `--gitignore`       | Generate .gitignore entry for .side_effects folder                 |
+| `-r`, `--dry-run`   | parse and check every file, run nothing                       |
+| `--pedantic`        | warn about what still works but is outdated: a missing `:version` line, `:file_contains` in a version 2 file |
+| `--platform`        | run as if on `linux`, `macos`, `freebsd`, `netbsd`, `openbsd` or `windows` |
+| `--tspec-version`   | read every file as this `.tspec` version, whatever it declares |
 | `-V`, `--version`   | print the version                                             |
 | `-h`, `--help`      | print usage                                                   |
 
@@ -64,8 +71,18 @@ A passing test is one line. A failing test prints its commands and the
 assertion that failed, indented underneath:
 
 ```
-[STRUM] INFO:  filesystem/test.tspec::side_effects_is_wiped_before_each_run   pass
-[STRUM] ERROR: assertions/test.tspec::stdout_matches_exactly                  fail
+[STRUM] INFO:  tests/filesystem/test.tspec:23 side_effects_is_wiped_before_each_run  pass
+[STRUM] ERROR: tests/assertions/test.tspec:16 stdout_and_stderr_match_exactly::out  fail
+```
+
+Each verdict starts with `<file>:<line>`: the `:test` line of a test that
+passed, and for one that failed, the line of what failed in it (the
+assertion, the `:int timeout_ms` it overran, or the `:command` that could
+not start), followed by the test and that command. In Vim, `gF` on the
+line opens it there; for the quickfix list:
+
+```vim
+set errorformat=[STRUM]\ %t%*[A-Z]:\ %f:%l\ %m
 ```
 
 `NOTE:` lines are diagnostics for the mistakes that are easy to make and hard
@@ -75,10 +92,14 @@ that could not be started and why.
 
 ## Writing tests
 
-The format is specified in [`spec/tspec_specification.txt`](spec/tspec_specification.txt).
+The format is specified in [`spec/tspec_specification_v2.txt`](spec/tspec_specification_v2.txt).
+A file starting with `:version 2` is version 2; a file with no `:version` line
+is version 1, specified in [`spec/tspec_specification_v1.txt`](spec/tspec_specification_v1.txt).
 The short version:
 
 ```
+:version 2
+
 :test pedantic_enabled
 
 :command compile
@@ -95,7 +116,7 @@ main.c -o .side_effects/main -I../..
 :blob stdout_contains 7
 success
 
-:file_contains 21 .side_effects/out.log 6
+:file_blob 21 .side_effects/out.log 6
 hello
 ```
 
@@ -105,6 +126,33 @@ that terminates the payload.** If the value you are matching itself ends in a
 newline — as most command output does — count it and leave a blank line after
 the payload. Getting this wrong is the most common mistake; strum tells you
 the number to use.
+
+In a version 2 file, `:text` is written like `:blob` but counts `\r\n` in the
+output as `\n`, for output whose line endings depend on the platform.
+`:file_text` does the same for a file, next to `:file_blob`:
+
+```
+:text stdout 6
+hello
+
+```
+
+`:only` and `:skip` limit a test, or a command, to some platforms: `linux`,
+`macos`, `freebsd`, `netbsd`, `openbsd`, `windows`, or the families `posix`
+and `dos`. `:skip always` turns it off. What is not run is reported as `skip`:
+
+```
+:test killed_by_a_signal
+:only posix
+```
+
+A field or a check followed by `@` and a platform or family exists only
+there. Of a field used once, such as `return`, the most specific value wins:
+
+```
+:int return -11
+:int return@windows -1073741819
+```
 
 ### Conventions
 
@@ -130,14 +178,17 @@ the number to use.
 ./build -r
 ```
 
-Each directory covers one area — `parser`, `streaming`, `diagnostics`,
-`exit_codes`, and so on. Tests that need to inspect strum's own behaviour
-invoke `../../out/strum` on a fixture in `fixtures/`. Fixtures use the
-`.tspec.in` extension so discovery, which only picks up `*.tspec`, does not
-try to run them directly.
+- `tests/v1/` covers the features of `.tspec` version 1,
+- `tests/v2/` what version 2 adds and changes,
+- `tests/strum/` strum itself: its flags, output, exit codes and diagnostics.
 
-**The binary path is baked into those fixtures.** If you change the output
-directory, update `../../out/strum` in `tests/*/test.tspec` to match.
+Each directory under them covers one area. Tests that need to inspect strum's
+own behaviour invoke `../../../out/strum` on a fixture in `fixtures/`. Fixtures
+use the `.tspec.in` extension so discovery, which only picks up `*.tspec`,
+does not try to run them directly.
+
+**The binary path is baked into the tests.** If you change the output
+directory, update `../../../out/strum` in `tests/*/*/test.tspec` to match.
 
 ## Limits
 
@@ -164,7 +215,11 @@ Planned:
   - Parallel .tspec execution
   - Record mode (saves output of commands as expected)
 
+Maybe someday:
+  - Test matrices (one test run with several sets of values)
+
 Done:
+  - .tspec version 2: `:text`, `:file_text`, `:only`, `:skip`, `@platform`
   - Windows support (MinGW and MSVC)
   - Runs and evaluates .tspec files
 

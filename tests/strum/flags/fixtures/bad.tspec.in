@@ -1,0 +1,5 @@
+:version two
+:test t
+:command c
+:blob executable 4
+true

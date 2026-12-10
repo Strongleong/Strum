@@ -1,0 +1,22 @@
+:test a_failed_command_skips_the_rest_of_its_test
+:command run
+:blob executable 18
+../../../out/strum
+:blob args 23
+fixtures/skips.tspec.in
+:int return 1
+:blob stdout_contains 9
+(skipped)
+:blob stdout_contains 53
+fixtures/skips.tspec.in:9 aborts_after_failure::fails
+:test a_failed_test_does_not_stop_later_tests
+:command run
+:blob executable 18
+../../../out/strum
+:blob args 23
+fixtures/skips.tspec.in
+:int return 1
+:blob stdout_contains 37
+fixtures/skips.tspec.in:14 still_runs
+:blob stdout_contains 27
+2 total, 1 passed, 1 failed

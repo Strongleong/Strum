@@ -116,7 +116,7 @@
 #define BUILD_DEFAULT_OUTDIR         "out"
 #define BUILD_DEFAULT_TSPEC_RUNNER   "strum"
 #define BUILD_STRUM_VERSION          "v1.2.0"
-#define BUILD_GCC_CLANG_C_STANDARD   "c99"
+#define BUILD_GCC_CLANG_C_STANDARD   "c11"
 #define BUILD_GCC_CLANG_CPP_STANDARD "c++11"
 #define BUILD_CHANGELOG              "CHANGELOG.md"
 #define BUILD_COMPILE_COMMANDS       "compile_commands.json"

@@ -1,0 +1,47 @@
+:version 2
+
+:test most_specific_return_wins
+:command c
+:blob executable 5
+false
+:int return@macos 0
+:int return@posix 1
+:int return 0
+:test executable_for_one_platform
+:command c
+:blob executable 4
+true
+:blob executable@windows 5
+false
+:int return 0
+:test every_substring_for_this_platform_applies
+:command c
+:blob executable 6
+printf
+:blob args 2
+ab
+:blob stdout_contains 1
+a
+:blob stdout_contains@linux 1
+b
+:blob stdout_contains@windows 1
+c
+:test check_for_one_platform
+:command c
+:blob executable 4
+true
+:int return 0
+:file@windows 7 nothing
+:test a_later_more_specific_return_replaces
+:command c
+:blob executable 5
+false
+:int return 0
+:int return@linux 1
+:test a_later_plain_executable_does_not_replace
+:command c
+:blob executable@linux 4
+true
+:blob executable 5
+false
+:int return 0

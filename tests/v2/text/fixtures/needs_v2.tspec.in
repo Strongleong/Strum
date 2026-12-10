@@ -1,0 +1,10 @@
+:test t
+:command run
+:blob executable 6
+printf
+:blob args 5
+a\r\n
+:text stdout 2
+a
+
+:int return 0
