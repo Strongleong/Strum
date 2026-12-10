@@ -2,6 +2,8 @@
 
 ## Upcoming
 
+## v1.4.0
+
 ### Added
 
 - `.tspec` version 2 files: `:version 2` as the first line. A file with no

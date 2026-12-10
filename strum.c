@@ -63,7 +63,7 @@
 
 // NOTE: ./build release bumps these three.
 #define STRUM_VERSION_MAJOR 1
-#define STRUM_VERSION_MINOR 3
+#define STRUM_VERSION_MINOR 4
 #define STRUM_VERSION_PATCH 0
 
 #define STRUM_STRINGIFY_(x) #x
