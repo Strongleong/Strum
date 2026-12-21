@@ -22,7 +22,7 @@ cc build.c -o build
 ./build clean               # empty the output directory
 ```
 
-Run `./build help` for more info.
+Run `./build --help` for more info.
 
 ## Usage
 
