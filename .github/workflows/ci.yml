@@ -76,7 +76,7 @@ jobs:
         if: inputs.tag && !inputs.source
         with:
           name: binary-${{ runner.os }}-${{ runner.arch }}
-          path: out/${{ github.event.repository.name }}
+          path: out/strum
           if-no-files-found: error
 
   windows-mingw:
@@ -159,5 +159,5 @@ jobs:
         if: inputs.tag && !inputs.source
         with:
           name: binary-${{ runner.os }}-${{ runner.arch }}
-          path: out/${{ github.event.repository.name }}.exe
+          path: out/strum.exe
           if-no-files-found: error
