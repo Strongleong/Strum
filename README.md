@@ -8,21 +8,31 @@ It is aimed at testing compilers, command line tools and build pipelines:
 things whose behaviour is observable from the outside as process results and
 filesystem side effects.
 
+## Table of Contents
+
+- [Build](#build)
+- [Usage](#usage)
+  - [Exit codes](#exit-codes)
+  - [Output](#output)
+- [Writing tests](#writing-tests)
+  - [Conventions](#conventions)
+- [Tests](#tests)
+- [Limits](#limits)
+- [Roadmap](#roadmap)
+- [Credits](#credits)
+- [License](#license)
+- [Related projects](#related-projects)
+
 ## Build
 
-Strum uses build system [build.c](https://github.com/Strongleong/build.c)
+Strum uses [build.c](https://github.com/Strongleong/build.c).
 
-Compile it once, then use the binary:
-
-``` bash
-cc build.c -o build
-
-./build                     # compile strum into ./out/strum
-./build test -t ./out/strum # run the .tspec suite with the strum just built
-./build clean               # empty the output directory
+```console
+cc -o build build.c
+./build --help
 ```
 
-Run `./build --help` for more info.
+Run `./build` to compile `out/strum`.
 
 ## Usage
 
@@ -175,7 +185,7 @@ there. Of a field used once, such as `return`, the most specific value wins:
 `tests/` is strum's own suite, written in `.tspec` and run by strum:
 
 ```sh
-./build -r
+./build test
 ```
 
 - `tests/v1/` covers the features of `.tspec` version 1,
@@ -237,3 +247,9 @@ for argument parsing, both vendored in `thirdparty/`.
 ## License
 
 MIT.
+
+## Related projects
+
+- [Optly](https://github.com/Strongleong/Optly) — Command-line argument parsing in C.
+- [logcie](https://github.com/Strongleong/logcie) — Single-header logging with custom sinks.
+- [Based](https://github.com/Strongleong/Based) — Base16, Base32 and Base64 codecs.

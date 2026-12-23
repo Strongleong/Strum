@@ -45,22 +45,11 @@
 
 ### Changed
 
-- Bundled optly updated to v3.2.1. Unknown flags are logged as ERROR (were
-  WARN), help shows what the target argument is.
-- Bundled logcie updated to v3.3.1, which builds with MSVC. strum's log
-  output is unchanged.
-- The version is three defines, `STRUM_VERSION_{MAJOR,MINOR,PATCH}`, so
-  `./build release` can bump it.
+- Unknown flags are logged as ERROR instead of WARN. Help describes the target argument.
 
 ### Fixed
 
 - Help lists `-V --version`. It said `-v`, which is `--verbose`.
-- The release workflow builds strum. It ran a dry run, so there was no binary
-  to upload. Release notes come from this changelog.
-
-## v1.2.0
-
-- No changelog was kept before this file existed.
 
 ## v1.0.0
 
