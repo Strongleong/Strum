@@ -268,27 +268,39 @@
  *      #ifndef YOURLIB_LOG
  *        #ifdef LOGCIE
  *          #ifdef LOGCIE_VA_LOGS
- *            #define YOURLIB_LOG(level, msg, ...) LOGCIE_LOG_MOD_VA("YOURLIB", level, msg, __VA_ARGS__)
+ *            #define YOURLIB_LOG_MSG(msg, ...) msg
+ *            #define YOURLIB_LOG(level, ...) \
+ *              logcie_log(logcie_make_log("YOURLIB", LOGCIE_LEVEL_##level, \
+ *                                         YOURLIB_LOG_MSG(__VA_ARGS__, 0), __FILE__, __LINE__), __VA_ARGS__)
  *          #else
- *            #define YOURLIB_LOG(level, ...)      LOGCIE_LOG_MOD("YOURLIB", level, __VA_ARGS__)
+ *            #define YOURLIB_LOG(level, ...) LOGCIE_##level##_MOD("YOURLIB", __VA_ARGS__)
  *          #endif
  *        #else
- *          #define YOURLIB_LOG(level, ...) (void*)0
+ *          #define YOURLIB_LOG(level, ...) ((void)0)
  *        #endif
  *      #endif
  *      ```
- *      If you need to have fallback logging this can be used instead of `(void *)0`:
+ *
+ *      Replace `YOURLIB` with your library name. Include `logcie.h` before your
+ *      library to enable logging, or define `YOURLIB_LOG` yourself.
  *
  *      ```c
- *      #define YOURLIB_LOG(level, ...)                \
- *         do {                                       \
- *           fprintf(stderr, #level ": "__VA_ARGS__); \
- *           fprintf(stderr, "\n");                   \
- *         } while (0)
+ *      YOURLIB_LOG(INFO, "Ready");
+ *      YOURLIB_LOG(ERROR, "Cannot open %s", path);
  *      ```
  *
- *      Just change YOURLLIB to something more fitting, then call `MYLIB_LOG(INFO, "Library ready");`.
- *      The module string `"mylib"` is fixed and never clashes with user code.
+ *      Keep `##level` in the outer macro so Windows headers cannot expand `ERROR` to `0`.
+ *
+ *      For a stderr fallback, include `<stdio.h>` and replace the no-op definition.
+ *
+ *      ```c
+ *      #define YOURLIB_LOG(level, ...)     \
+ *        do {                              \
+ *          fprintf(stderr, #level ": ");   \
+ *          fprintf(stderr, __VA_ARGS__);   \
+ *          fprintf(stderr, "\n");          \
+ *        } while (0)
+ *      ```
  *
  *   You can display the module in your logs using the `$M` format token:
  *     "$d $t [$L] ($M) $m"
@@ -800,7 +812,7 @@ struct Logcie_Log {
 #define LOGCIE_ERROR_MOD(mod, ...)   LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_MOD(mod, ERROR, __VA_ARGS__))
 #define LOGCIE_FATAL_MOD(mod, ...)   LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_MOD(mod, FATAL, __VA_ARGS__))
 
-#define LOGCIE_LOG(level, ...) LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL(level, __VA_ARGS__))
+#define LOGCIE_LOG LOGCIE_LOG_IMPL
 
 // Separate variadic logs for compilers that do not support optional variadics in macros
 #ifdef LOGCIE_VA_LOGS
@@ -814,7 +826,7 @@ struct Logcie_Log {
 #define LOGCIE_WARN_VA(...)       LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL_VA(WARN, __VA_ARGS__))
 #define LOGCIE_ERROR_VA(...)      LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL_VA(ERROR, __VA_ARGS__))
 #define LOGCIE_FATAL_VA(...)      LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL_VA(FATAL, __VA_ARGS__))
-#define LOGCIE_LOG_VA(level, ...) LOGCIE_INTERNAL_EXPAND(LOGCIE_LOG_IMPL_VA(level, __VA_ARGS__))
+#define LOGCIE_LOG_VA LOGCIE_LOG_IMPL_VA
 #endif
 
 /**
